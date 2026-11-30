@@ -27,7 +27,8 @@ setup_args = {
     ],
     'extras_require': {
         'fgextras': ['healpy', 'lmfit', 'multiprocessing', 'GPy'],
-        'jax': ['jax>=0.4.35'],
+        # Version tested in CI; JAX 0.12 itself needs Python >= 3.12
+        'jax': ['jax>=0.12.1'],
     },
     'scripts': ['scripts/get_planck_maps.sh'],
     'include_package_data': True,

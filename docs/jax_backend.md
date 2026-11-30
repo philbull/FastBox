@@ -4,7 +4,8 @@
 linear redshift-space distortion, Gaussian beam and power spectrum steps,
 so a likelihood built from them can be differentiated with `jax.grad` and
 compiled with `jax.jit`. It needs the optional JAX dependency:
-`pip install '.[jax]'`. The rest of FastBox works without JAX.
+`pip install '.[jax]'`, which installs JAX 0.12.1 or later and so needs
+Python 3.12 or later. The rest of FastBox works without JAX.
 
 ## How to use it
 

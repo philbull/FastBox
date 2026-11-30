@@ -52,7 +52,8 @@ pip install git+https://github.com/ska-sa/katbeam.git
 `fastbox.jax_backend` has JAX versions of the Gaussian density, linear
 redshift-space distortion, Gaussian beam and power spectrum steps, so a
 likelihood built from them can be differentiated with `jax.grad` and compiled
-with `jax.jit`. Install the optional JAX extra with `pip install '.[jax]'`.
+with `jax.jit`. Install the optional JAX extra with `pip install '.[jax]'`
+(JAX 0.12.1 or later, which needs Python 3.12 or later).
 
 Prepare the box geometry and pyCCL inputs (`matter_power_grid`,
 `prepare_rsd`, `pixel_array`, `prepare_power_bins`) outside JAX

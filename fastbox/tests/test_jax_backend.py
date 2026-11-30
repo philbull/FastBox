@@ -10,19 +10,11 @@ jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 from fastbox import jax_backend as fbj
 
-# jax.experimental.enable_x64 was removed in newer JAX; jax.enable_x64
-# replaces it. Use whichever this JAX provides.
-if hasattr(jax, "enable_x64"):
-    def enable_x64():
-        return jax.enable_x64(True)
-else:
-    from jax.experimental import enable_x64
-
 
 def test_gaussian_density_normalisation_and_zero_mode(make_box):
     box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
     pk = box.matter_power_grid(linear=True)
-    with enable_x64():
+    with jax.enable_x64(True):
         white_noise = jax.random.normal(jax.random.key(0), pk.shape)
         density = jax.jit(fbj.gaussian_density)(white_noise, pk, box.boxfactor)
         # The legacy sampler keeps the real part of the inverse FFT of
@@ -64,7 +56,7 @@ def test_rsd_beam_power_parity_and_gradients(make_box):
         return jnp.nansum(forward(*params)[1])
 
     params = np.array([1.6, 115.0, 0.8])
-    with enable_x64():
+    with jax.enable_x64(True):
         for got, expected in zip(jax.jit(forward)(*params), reference(*params)):
             np.testing.assert_allclose(got, expected, rtol=1e-12)
         derivative = jax.jit(jax.grad(loss))(params)
@@ -90,7 +82,7 @@ def test_weighted_cross_power_and_empty_shells(make_box, monkeypatch):
     bins = fbj.prepare_power_bins(box)
     expected = Power(box).estimate_weighted_power_spectrum(u, v, w1, w2)
     assert np.any(np.isnan(expected[1]))
-    with enable_x64():
+    with jax.enable_x64(True):
         estimate = jax.jit(fbj.estimate_power_spectrum)
         got = estimate(u, bins, box.boxfactor, v, w1, w2)
         np.testing.assert_allclose(got, expected, rtol=1e-12)
@@ -126,7 +118,7 @@ def test_gaussian_density_recovers_input_power(make_box):
         field = fbj.gaussian_density(white_noise, pk, box.boxfactor)
         return fbj.estimate_power_spectrum(field, bins, box.boxfactor)[1]
 
-    with enable_x64():
+    with jax.enable_x64(True):
         keys = jax.random.split(jax.random.key(1), nreal)
         jax_power = np.mean([measured(key) for key in keys], axis=0)
 
@@ -154,7 +146,7 @@ def test_gaussian_density_amplitude_gradient(make_box):
     # the field variance with respect to A at A = 1 equals the variance.
     box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
     pk = box.matter_power_grid(linear=True)
-    with enable_x64():
+    with jax.enable_x64(True):
         white_noise = jax.random.normal(jax.random.key(3), pk.shape)
 
         def variance(amplitude):
@@ -172,7 +164,7 @@ def test_rsd_fog_models_and_redshift_match_numpy(make_box, fog_model, redshift):
     box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
     field = np.random.default_rng(4).normal(size=box.k.shape)
     rsd = fbj.prepare_rsd(box, redshift=redshift)
-    with enable_x64():
+    with jax.enable_x64(True):
         got = fbj.linear_rsd_density(field, rsd, bias=1.4, sigma_v=300.0,
                                      fog_model=fog_model)
     expected = box.linear_rsd_density(field, bias=1.4, sigma_v=300.0,
@@ -199,7 +191,7 @@ def test_rsd_gradients_through_background_inputs(make_box):
         shifted = fbj.linear_rsd_density(field, inputs, bias=1.4, sigma_v=300.0)
         return jnp.sum(shifted**2)
 
-    with enable_x64():
+    with jax.enable_x64(True):
         point = (float(rsd.growth_rate), float(rsd.aH))
         derivative = jax.jit(jax.grad(loss, argnums=(0, 1)))(*point)
         steps = (1e-6 * point[0], 1e-6 * point[1])
@@ -233,7 +225,7 @@ def test_negative_sigma_v_acts_like_its_absolute_value(make_box):
     def loss(sigma_v):
         return jnp.sum(fbj.linear_rsd_density(field, rsd, sigma_v=sigma_v)**2)
 
-    with enable_x64():
+    with jax.enable_x64(True):
         np.testing.assert_allclose(loss(-300.0), loss(300.0), rtol=1e-14)
         slope = jax.grad(loss)
         assert slope(300.0) < 0.0
@@ -265,7 +257,7 @@ def test_power_gradient_matches_numpy_finite_difference(make_box):
         _, cross, _ = power.estimate_weighted_power_spectrum(field, v, w1, w2)
         return np.nansum(shell_factors * (auto + auto_err + cross))
 
-    with enable_x64():
+    with jax.enable_x64(True):
         np.testing.assert_allclose(jax_loss(u), numpy_loss(u), rtol=1e-12)
         directional = jnp.vdot(jax.jit(jax.grad(jax_loss))(u), direction)
         step = 1e-6
@@ -283,7 +275,7 @@ def test_beam_keeps_point_source_in_place_and_matches_numpy(make_box, nsamp):
     width = 2.0 * (ang_x[1] - ang_x[0])
     field = np.zeros(box.k.shape)
     field[10, 12, :] = 1.0
-    with enable_x64():
+    with jax.enable_x64(True):
         smoothed = np.asarray(
             fbj.convolve_gaussian_beam(field, ang_x, ang_y, width))
     expected = GaussianBeamModel(box, width).convolve_fft(field)

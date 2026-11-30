@@ -23,6 +23,7 @@ merging into `main`.
       The alternative is to make the existing `CosmoBox`/`Power` methods
       work with JAX arrays directly (e.g. an `xp` array-namespace switch).
       That is more invasive but leaves one code path.
+      *Open: ask Phil for his preference.*
 - [ ] **What is the first target?** The patch targets field-level
       inference: a fixed realisation goes through density, RSD, beam and
       power. If the near-term use is gradients of *predicted* spectra for
@@ -47,8 +48,11 @@ merging into `main`.
       leave it out of scope (fixed cosmology, as now), use jax-cosmo, or
       use an emulator. The kernels already take P(k), f, aH as inputs, so
       this can wait.
-- [ ] **Minimum JAX version.** `setup.py` says `jax>=0.4.35`. Keep it
-      (tests now handle both APIs) or raise it and drop the fallback?
+- [x] **Minimum JAX version.** *Decided 2026-12-01: require the version
+      CI tests, `jax>=0.12.1`. JAX 0.12 needs Python 3.12+, so the `[jax]`
+      extra is unavailable on Python 3.10/3.11 (documented); the rest of
+      FastBox still supports 3.10+. The test fallback for
+      `jax.experimental.enable_x64` is removed.*
 - [x] **Behaviour for negative `sigma_v`.** `jnp.maximum(sigma_v, 0)`
       matches the NumPy code (negative means no damping), but the loss is
       flat and the gradient exactly zero for `sigma_v <= 0` (checked), so an
