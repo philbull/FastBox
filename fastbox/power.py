@@ -167,7 +167,8 @@ class Power(object):
         vals   : ndarray
             power spectrum (auto or cross, depending on delta_x2)
         stddev :
-            simple calculation of standard deviation of the estimator
+            standard error of the shell average (see
+            estimate_weighted_power_spectrum)
         """
         return self.estimate_weighted_power_spectrum(delta_x1, delta_x2, w1=None, w2=None)
 
@@ -192,7 +193,9 @@ class Power(object):
         vals   : ndarray
             power spectrum (auto or cross, depending on delta_x2)
         stddev :
-            simple calculation of standard deviation of the estimator
+            standard error of the shell average: the standard deviation of
+            the mode powers divided by the square root of the number of
+            independent modes, counting each conjugate pair (k, -k) once
         """
         if delta_x1 is None:
             raise ValueError('Need to specify field delta_x1')
@@ -253,12 +256,15 @@ class Power(object):
         
         idxs = np.digitize(self.box.k.flatten(), bins)
         pk_flat = pk.flatten()
+        # Modes k and -k are conjugate for real fields, so count pairs once
+        n_independent = np.bincount(idxs[self.box.independent_mode_mask()],
+                                    minlength=bins.size + 1)
         
         for i in range(1, bins.size):
             ii = (idxs == i)
             if np.any(ii):
                 vals[i-1] = np.mean(pk_flat[ii])
-                stddev[i-1] = np.std(pk_flat[ii]) / np.sqrt(np.sum(ii))
+                stddev[i-1] = np.std(pk_flat[ii]) / np.sqrt(n_independent[i])
             else:
                 vals[i-1] = np.nan
                 stddev[i-1] = np.nan
