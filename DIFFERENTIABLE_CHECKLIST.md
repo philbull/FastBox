@@ -93,7 +93,13 @@ merging into `main`.
         (case-insensitive) at two redshifts; test that unknown models raise;
         gradient test through `growth_rate` and `aH`. Negative `sigma_v`
         now acts like `|sigma_v|` everywhere, with a test (see Decisions).
-  - [ ] `convolve_gaussian_beam`
+  - [ ] `convolve_gaussian_beam`: matches `GaussianBeamModel.convolve_fft`
+        exactly, including its bug: on even Nx/Ny the kernel is sampled at
+        half-pixel offsets, so the smoothed map shifts by half a pixel (and
+        beams up to about 1 px wide lose their Nyquist modes). Fixed for
+        all NumPy beams in philbull/FastBox#19 (branch `fix-beam-centring`).
+        *Waiting on #19:* once merged, merge `main` into this branch and
+        sample the JAX kernel at whole-pixel offsets to match.
   - [ ] `estimate_power_spectrum`
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section
       mentions the JAX backend, or leave it out until it is merged.
