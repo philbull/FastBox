@@ -789,6 +789,26 @@ class CosmoBox(object):
         """
         return self.sigmaR(8.0)
     
+    def independent_mode_mask(self):
+        """
+        Select one Fourier mode from each conjugate pair (k, -k).
+        
+        For a real field the modes k and -k are complex conjugates, so they 
+        carry the same power and are not independent. Self-conjugate modes 
+        (k = 0, and points on the Nyquist planes of even-length axes) are 
+        selected on their own. Conjugate modes have the same |k|, so both 
+        fall in the same k bin.
+        
+        Returns:
+            mask (array_like):
+                Flat boolean array over the FFT grid (same order as 
+                ``self.k.flatten()``), True for one mode of each pair.
+        """
+        shape = self.k.shape
+        flat = np.arange(self.k.size).reshape(shape)
+        conjugate = flat[np.ix_(*[(-np.arange(n)) % n for n in shape])]
+        return (flat <= conjugate).ravel()
+    
     def binned_power_spectrum(self, delta_x=None, delta_k=None, nbins=20, kbins=None):
         """
         Return a binned power spectrum, calculated from the realisation.
@@ -821,7 +841,8 @@ class CosmoBox(object):
             
                 - ``sigma_pk (array_like)``: Estimate of the empirical error on 
                   ``pk`` in each bin (calculated as 
-                  ``sigma_pk = stddev(pk) / sqrt(N_pk)`` in each bin).
+                  ``sigma_pk = stddev(pk) / sqrt(N_pk)`` in each bin, where 
+                  ``N_pk`` counts each conjugate pair of modes once).
         """
         # Check inputs
         if delta_x is not None and delta_k is not None:
@@ -853,12 +874,16 @@ class CosmoBox(object):
         # Identify which bin each element of 'pk' should go into
         idxs = np.digitize(self.k.flatten(), bins)
         
+        # Modes k and -k are conjugate for real fields, so count pairs once
+        n_independent = np.bincount(idxs[self.independent_mode_mask()],
+                                    minlength=bins.size + 1)
+        
         # For each bin, get the average pk value in that bin
         for i in range(bins.size):
             ii = np.where(idxs==i, True, False)
             vals[i] = np.mean(pk.flatten()[ii])
-            stddev[i] = np.std(pk.flatten()[ii]) / np.sqrt(pk.flatten()[ii].size)
-            # ^ This is a crude estimate of the error on the mean
+            stddev[i] = np.std(pk.flatten()[ii]) / np.sqrt(n_independent[i])
+            # ^ Standard error of the mean over independent modes
             
         # First value is garbage, so throw it away
         return np.array(cent[1:]), np.array(vals[1:]), np.array(stddev[1:])

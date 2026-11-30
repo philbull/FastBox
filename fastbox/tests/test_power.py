@@ -209,3 +209,41 @@ def test_gaussian_beam_matches_model(make_box):
     model = np.exp(-(kx[:, None]**2 + ky[None, :]**2) * R**2)
     sel = model > 0.05
     assert np.allclose(Bk2[sel], model[sel], rtol=1e-3)
+
+
+@pytest.mark.parametrize("nsamp", [(9, 11, 13), (8, 10, 12), (8, 11, 12)])
+def test_independent_mode_mask_counts_conjugate_pairs_once(make_box, nsamp):
+    box = make_box(box_scale=(300., 400., 500.), nsamp=nsamp)
+    mask = box.independent_mode_mask().reshape(box.k.shape)
+    # Conjugate index of every mode, and the self-conjugate modes
+    conj = np.ix_(*[(-np.arange(n)) % n for n in nsamp])
+    flat = np.arange(box.k.size).reshape(nsamp)
+    self_conjugate = flat == flat[conj]
+    # Exactly one of each distinct pair is selected
+    assert np.all(mask | mask[conj])
+    assert not np.any(mask & mask[conj] & ~self_conjugate)
+    assert mask.sum() == (box.k.size + self_conjugate.sum()) // 2
+
+
+def test_power_errors_match_scatter_across_realisations(make_box):
+    """Reported errors equal the scatter of the binned power over realisations.
+
+    Counting k and -k as independent modes made them sqrt(2) too small.
+    """
+    box = make_box(box_scale=500., nsamp=16)
+    power = Power(box)
+    np.random.seed(11)
+    results = {"estimate_power_spectrum": [], "binned_power_spectrum": []}
+    for _ in range(100):
+        field = box.realise_density(linear=True, inplace=False)
+        results["estimate_power_spectrum"].append(
+            power.estimate_power_spectrum(field)[1:])
+        results["binned_power_spectrum"].append(
+            box.binned_power_spectrum(delta_x=field, nbins=8)[1:])
+    for name, runs in results.items():
+        pk, err = np.array(runs).transpose(1, 0, 2)
+        ratio = np.std(pk, axis=0) / np.mean(err, axis=0)
+        ratio = ratio[np.isfinite(ratio)]
+        # About 0.95 here: P(k) varies across these wide shells, which adds
+        # a little to the spread within a shell. The old errors gave ~1.35.
+        assert 0.85 < np.median(ratio) < 1.15, (name, ratio)
