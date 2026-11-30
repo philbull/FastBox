@@ -29,7 +29,8 @@ merging into `main`.
       forecasts and Fisher matrices, port `Power.predict_hi_power_spectrum`,
       `predict_galaxy_power_spectrum` and `predict_cross_spectrum` instead
       (they already take a tabulated P(k)).
-- [ ] **Should the NumPy density sampler match?** `jax_backend.gaussian_density`
+- [x] **Should the NumPy density sampler match?** *Decided 2026-11-27: no,
+      leave `realise_density` unchanged.* `jax_backend.gaussian_density`
       filters real white noise. `CosmoBox.realise_density` keeps the real
       part of the inverse FFT of independent complex draws, then stores
       `delta_k = fft(delta_x)`. Both give the same statistics (checked by
@@ -49,10 +50,11 @@ merging into `main`.
 - [ ] **Minimum JAX version.** `setup.py` says `jax>=0.4.35`. Keep it
       (tests now handle both APIs) or raise it and drop the fallback?
 - [ ] **Behaviour for negative `sigma_v`.** `jnp.maximum(sigma_v, 0)`
-      matches the NumPy code (negative means no damping), but its gradient
-      is zero for `sigma_v < 0`. An optimiser that steps below zero gets
-      stuck there. Options: keep as is, reparametrise (e.g. fit
-      `log sigma_v`), or raise.
+      matches the NumPy code (negative means no damping), but the loss is
+      flat and the gradient exactly zero for `sigma_v <= 0` (checked), so an
+      optimiser that steps below zero is stuck. Both FoG models depend only
+      on `sigma_v**2`, so dropping the clamp gives `|sigma_v|` behaviour
+      with a smooth gradient, differing from NumPy only for negative input.
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -81,7 +83,12 @@ merging into `main`.
         P(k) in every shell (for both samplers), and an exact gradient test
         (d var/dA = var when P is scaled by A). Docstring now states the
         P(k) symmetry requirement and the difference from `realise_density`.
-  - [ ] `linear_rsd_density`
+  - [ ] `linear_rsd_density`: physics matches the NumPy version (Kaiser
+        factor, mu^2 = 0 at k = 0, square-root FoG damping). Added
+        `redshift=` to `prepare_rsd`; parity tests for all three FoG models
+        (case-insensitive) at two redshifts; test that unknown models raise;
+        gradient test through `growth_rate` and `aH`. Open: negative
+        `sigma_v` (see Decisions).
   - [ ] `convolve_gaussian_beam`
   - [ ] `estimate_power_spectrum`
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section

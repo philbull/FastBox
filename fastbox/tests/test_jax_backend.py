@@ -162,3 +162,49 @@ def test_gaussian_density_amplitude_gradient(make_box):
 
         value, slope = jax.jit(jax.value_and_grad(variance))(1.0)
         np.testing.assert_allclose(slope, value, rtol=1e-12)
+
+
+@pytest.mark.parametrize("fog_model", ["lorentzian", "Gaussian", "none"])
+@pytest.mark.parametrize("redshift", [None, 1.3])
+def test_rsd_fog_models_and_redshift_match_numpy(make_box, fog_model, redshift):
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field = np.random.default_rng(4).normal(size=box.k.shape)
+    rsd = fbj.prepare_rsd(box, redshift=redshift)
+    with enable_x64():
+        got = fbj.linear_rsd_density(field, rsd, bias=1.4, sigma_v=300.0,
+                                     fog_model=fog_model)
+    expected = box.linear_rsd_density(field, bias=1.4, sigma_v=300.0,
+                                      fog_model=fog_model, redshift=redshift)
+    np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-14)
+
+
+def test_rsd_rejects_unknown_fog_model(make_box):
+    box = make_box(nsamp=8)
+    rsd = fbj.prepare_rsd(box)
+    with pytest.raises(ValueError, match="fog_model"):
+        fbj.linear_rsd_density(np.zeros(box.k.shape), rsd, fog_model="cauchy")
+
+
+def test_rsd_gradients_through_background_inputs(make_box):
+    # A differentiable cosmology would supply growth_rate and aH as traced
+    # values. Check that gradients pass through the RSDInputs fields.
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field = np.random.default_rng(5).normal(size=box.k.shape)
+    rsd = fbj.prepare_rsd(box)
+
+    def loss(growth_rate, aH):
+        inputs = rsd._replace(growth_rate=growth_rate, aH=aH)
+        shifted = fbj.linear_rsd_density(field, inputs, bias=1.4, sigma_v=300.0)
+        return jnp.sum(shifted**2)
+
+    with enable_x64():
+        point = (float(rsd.growth_rate), float(rsd.aH))
+        derivative = jax.jit(jax.grad(loss, argnums=(0, 1)))(*point)
+        steps = (1e-6 * point[0], 1e-6 * point[1])
+        finite_difference = (
+            (loss(point[0] + steps[0], point[1])
+             - loss(point[0] - steps[0], point[1])) / (2 * steps[0]),
+            (loss(point[0], point[1] + steps[1])
+             - loss(point[0], point[1] - steps[1])) / (2 * steps[1]),
+        )
+        np.testing.assert_allclose(derivative, finite_difference, rtol=1e-7)

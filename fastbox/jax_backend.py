@@ -28,9 +28,13 @@ class PowerBins(NamedTuple):
     counts: np.ndarray
 
 
-def prepare_rsd(box):
-    """Prepare Fourier geometry and pyCCL background for the box redshift."""
-    a = box.scale_factor
+def prepare_rsd(box, redshift=None):
+    """Prepare Fourier geometry and pyCCL background for the RSD kernel.
+
+    ``redshift`` defaults to ``box.redshift``, as in
+    ``CosmoBox.linear_rsd_density``.
+    """
+    a = box.scale_factor if redshift is None else 1.0 / (1.0 + redshift)
     H = 100.0 * box.cosmo["h"] * ccl.h_over_h0(box.cosmo, a)
     return RSDInputs(
         2.0 * np.pi * box.Kz / box.Lz,
