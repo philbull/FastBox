@@ -25,7 +25,8 @@ class BeamModel(object):
     
     def beam_cube(self, pol=None):
         """
-        Return beam values in a cube matching the shape of the box.
+        Return beam values in a cube matching the shape of the box, sampled
+        at the angular offsets given by `kernel_offsets()`.
         
         Parameters:
             pol (str):
@@ -38,6 +39,27 @@ class BeamModel(object):
         return np.ones((self.box.Nx, self.box.Ny, self.box.Nz))
     
     
+    def kernel_offsets(self):
+        """
+        Angular offsets of each pixel from the central pixel, at which
+        `beam_cube` samples the beam.
+
+        `box.pixel_array()` gives pixel centres relative to the centre of the
+        box, which falls between two pixels when Nx or Ny is even. A kernel
+        sampled there peaks between pixels and shifts the smoothed field by
+        half a pixel. Offsets from the centre of pixel (Nx//2, Ny//2) are
+        whole numbers of pixels, so the kernel peaks exactly on that pixel,
+        which `convolve_fft` moves to the origin. For odd Nx and Ny the two
+        coincide.
+
+        Returns:
+            dx, dy (array_like):
+                Offsets in degrees along x and y.
+        """
+        ang_x, ang_y = self.box.pixel_array()
+        return ang_x - ang_x[self.box.Nx // 2], ang_y - ang_y[self.box.Ny // 2]
+
+
     def beam_value(self, x, y, freq, pol=None):
         """
         Return the beam value at a particular set of coordinates.
@@ -121,6 +143,13 @@ class BeamModel(object):
         beam = self.beam_cube(pol=pol)
         norm = np.sum(beam.reshape(-1, beam.shape[-1]), axis=0)
         
+        # The beam peaks on pixel (Nx//2, Ny//2), but convolve2d in 'same'
+        # mode centres the kernel on ((Nx-1)//2, (Ny-1)//2). Move the peak
+        # there (a shift of one pixel along each even-length axis).
+        beam = np.roll(beam, shift=((beam.shape[0] - 1) // 2 - beam.shape[0] // 2,
+                                    (beam.shape[1] - 1) // 2 - beam.shape[1] // 2),
+                       axis=(0, 1))
+        
         # Initialise smoothed field
         field_sm = np.zeros_like(field_x)
         
@@ -153,9 +182,10 @@ class GaussianBeamModel(BeamModel):
         
     def beam_cube(self, pol=None):
         """
-        Return beam values in a cube matching the shape of the box.
+        Return beam values in a cube matching the shape of the box, sampled
+        at the angular offsets given by `kernel_offsets()`.
         """
-        ang_x, ang_y = self.box.pixel_array() # in degrees
+        ang_x, ang_y = self.kernel_offsets() # in degrees
         x, y = np.meshgrid(ang_x, ang_y, indexing='ij')
         r2 = x**2 + y**2
         # Gaussian beam (2D)
@@ -202,7 +232,8 @@ class KatBeamModel(BeamModel):
     
     def beam_cube(self, pol='I'):
         """
-        Return beam values in a cube matching the shape of the box.
+        Return beam values in a cube matching the shape of the box, sampled
+        at the angular offsets given by `kernel_offsets()`.
         
         Parameters:
             pol (str, optional):
@@ -216,7 +247,7 @@ class KatBeamModel(BeamModel):
         assert pol in ['I', 'HH', 'VV'], "Unknown polarisation '%s'" % pol
         
         # Get pixel and frequency arrays and expand into meshes
-        ang_x, ang_y = self.box.pixel_array() # in degrees
+        ang_x, ang_y = self.kernel_offsets() # in degrees
         freqs = self.box.freq_array() # in MHz
         x, y, nu = np.meshgrid(ang_x, ang_y, freqs, indexing='ij')
         
@@ -282,7 +313,8 @@ class ZernikeBeamModel(BeamModel):
     
     def beam_cube(self):
         """
-        Return beam values in a cube matching the shape of the box.
+        Return beam values in a cube matching the shape of the box, sampled
+        at the angular offsets given by `kernel_offsets()`.
         
         Returns:
             beam (array_like):
@@ -291,7 +323,7 @@ class ZernikeBeamModel(BeamModel):
         assert pol in ['I', 'HH', 'VV'], "Unknown polarisation '%s'" % pol
         
         # Get pixel and frequency arrays and expand into meshes
-        ang_x, ang_y = self.box.pixel_array() # in degrees
+        ang_x, ang_y = self.kernel_offsets() # in degrees
         freqs = self.box.freq_array() # in MHz
         x, y, nu = np.meshgrid(ang_x, ang_y, freqs, indexing='ij')
         
