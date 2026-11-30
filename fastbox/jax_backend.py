@@ -76,11 +76,15 @@ def gaussian_density(white_noise, pk, boxfactor):
 
 
 def linear_rsd_density(field, rsd, bias=1.0, sigma_v=0.0, fog_model="lorentzian"):
-    """Apply linear Kaiser RSD and FoG damping. Keep the model name static."""
+    """Apply linear Kaiser RSD and FoG damping. Keep the model name static.
+
+    Only ``sigma_v**2`` enters, so a negative value acts like its absolute
+    value and the gradient is smooth through zero.
+    """
     nonzero = rsd.k_squared > 0.0
     safe_k_squared = jnp.where(nonzero, rsd.k_squared, 1.0)
     mu_squared = jnp.where(nonzero, rsd.k_parallel**2 / safe_k_squared, 0.0)
-    x = rsd.k_parallel * (jnp.maximum(sigma_v, 0.0) / rsd.aH)
+    x = rsd.k_parallel * (sigma_v / rsd.aH)
     fog_model = fog_model.lower()
     if fog_model == "lorentzian":
         damping = 1.0 / jnp.sqrt(1.0 + x**2)

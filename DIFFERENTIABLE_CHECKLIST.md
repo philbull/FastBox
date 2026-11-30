@@ -49,12 +49,16 @@ merging into `main`.
       this can wait.
 - [ ] **Minimum JAX version.** `setup.py` says `jax>=0.4.35`. Keep it
       (tests now handle both APIs) or raise it and drop the fallback?
-- [ ] **Behaviour for negative `sigma_v`.** `jnp.maximum(sigma_v, 0)`
+- [x] **Behaviour for negative `sigma_v`.** `jnp.maximum(sigma_v, 0)`
       matches the NumPy code (negative means no damping), but the loss is
       flat and the gradient exactly zero for `sigma_v <= 0` (checked), so an
       optimiser that steps below zero is stuck. Both FoG models depend only
       on `sigma_v**2`, so dropping the clamp gives `|sigma_v|` behaviour
       with a smooth gradient, differing from NumPy only for negative input.
+      *Decided 2026-11-30: drop the clamp everywhere. Negative `sigma_v`
+      now acts like `|sigma_v|` in `jax_backend.linear_rsd_density`,
+      `CosmoBox.linear_rsd_density` and `Power._get_fog_damping` (theory
+      predictions). Results for `sigma_v >= 0` are unchanged.*
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -83,12 +87,12 @@ merging into `main`.
         P(k) in every shell (for both samplers), and an exact gradient test
         (d var/dA = var when P is scaled by A). Docstring now states the
         P(k) symmetry requirement and the difference from `realise_density`.
-  - [ ] `linear_rsd_density`: physics matches the NumPy version (Kaiser
+  - [x] `linear_rsd_density`: physics matches the NumPy version (Kaiser
         factor, mu^2 = 0 at k = 0, square-root FoG damping). Added
         `redshift=` to `prepare_rsd`; parity tests for all three FoG models
         (case-insensitive) at two redshifts; test that unknown models raise;
-        gradient test through `growth_rate` and `aH`. Open: negative
-        `sigma_v` (see Decisions).
+        gradient test through `growth_rate` and `aH`. Negative `sigma_v`
+        now acts like `|sigma_v|` everywhere, with a test (see Decisions).
   - [ ] `convolve_gaussian_beam`
   - [ ] `estimate_power_spectrum`
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section

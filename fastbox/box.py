@@ -488,7 +488,8 @@ class CosmoBox(object):
         bias : float
             Linear tracer bias.
         sigma_v : float
-            One-dimensional velocity dispersion in km/s.
+            One-dimensional velocity dispersion in km/s. Only ``sigma_v**2``
+            enters, so a negative value acts like its absolute value.
         fog_model : {'lorentzian', 'gaussian', 'none'}
             Power-level FoG model. ``lorentzian`` gives
             ``[1 + (k_parallel sigma_v/(a H))^2]^-1``, the convention used in
@@ -520,7 +521,9 @@ class CosmoBox(object):
 
         # Convert a physical velocity dispersion into a comoving LOS distance.
         hubble_z = 100.0 * self.cosmo['h'] * ccl.h_over_h0(self.cosmo, a)
-        sigma_comoving = sigma_v / (a * hubble_z) if sigma_v > 0.0 else 0.0
+        # Only sigma_v**2 enters the damping, so a negative value acts like
+        # its absolute value (this keeps the JAX gradient smooth through 0).
+        sigma_comoving = sigma_v / (a * hubble_z)
         x = k_parallel * sigma_comoving
         if fog_model == 'lorentzian':
             fog_power = 1.0 / (1.0 + x**2)

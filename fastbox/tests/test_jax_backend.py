@@ -208,3 +208,31 @@ def test_rsd_gradients_through_background_inputs(make_box):
              - loss(point[0], point[1] - steps[1])) / (2 * steps[1]),
         )
         np.testing.assert_allclose(derivative, finite_difference, rtol=1e-7)
+
+
+def test_negative_sigma_v_acts_like_its_absolute_value(make_box):
+    # Only sigma_v**2 enters the damping. A negative value must give the same
+    # field as its absolute value in both paths and in the theory
+    # prediction, and the JAX gradient must not vanish below zero.
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field = np.random.default_rng(6).normal(size=box.k.shape)
+    rsd = fbj.prepare_rsd(box)
+    k_par_sq = np.linspace(0.0, 1.0, 50)
+    power = Power(box)
+    for fog_model in ("lorentzian", "gaussian"):
+        np.testing.assert_allclose(
+            box.linear_rsd_density(field, sigma_v=-300.0, fog_model=fog_model),
+            box.linear_rsd_density(field, sigma_v=300.0, fog_model=fog_model),
+            rtol=1e-14)
+        np.testing.assert_allclose(
+            power._get_fog_damping(k_par_sq, -300.0, fog_model),
+            power._get_fog_damping(k_par_sq, 300.0, fog_model), rtol=1e-14)
+
+    def loss(sigma_v):
+        return jnp.sum(fbj.linear_rsd_density(field, rsd, sigma_v=sigma_v)**2)
+
+    with enable_x64():
+        np.testing.assert_allclose(loss(-300.0), loss(300.0), rtol=1e-14)
+        slope = jax.grad(loss)
+        assert slope(300.0) < 0.0
+        np.testing.assert_allclose(slope(-300.0), -slope(300.0), rtol=1e-12)

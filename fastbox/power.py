@@ -133,7 +133,9 @@ class Power(object):
         """
         if fog_model is not None:
             fog_model = fog_model.lower()
-        if sigma_nl <= 0.0 or fog_model in (None, 'none'):
+        # Only sigma_nl**2 enters, so a negative value acts like its
+        # absolute value, as in CosmoBox.linear_rsd_density.
+        if sigma_nl == 0.0 or fog_model in (None, 'none'):
             return 1.0
             
         if fog_model not in ['lorentzian', 'gaussian']:
