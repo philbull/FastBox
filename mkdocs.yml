@@ -34,6 +34,7 @@ nav:
       - Foregrounds: foregrounds.md
       - Halos: halos.md
       - Inpainting: inpaint.md
+      - JAX backend: jax_backend.md
       - Noise: noise.md
       - Plot: plot.md
       - Power spectra: power.md

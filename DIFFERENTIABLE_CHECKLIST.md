@@ -80,15 +80,24 @@ merging into `main`.
       while never running the JAX tests. Install `.[jax]` in at least one
       matrix job. *Done: the Python 3.13 job installs `.[jax]` and fails if
       JAX is missing; the 3.10 job still runs without JAX.*
-- [ ] **Docs.** Add `docs/jax_backend.md` to match the other modules, and
+- [x] **Docs.** Add `docs/jax_backend.md` to match the other modules, and
       check that the strict Read the Docs build works. JAX may need adding
       to `docs/requirements.txt` or mocking.
-- [ ] **README example.** The current statistic (`nansum` of the power) is
+      *Done: `docs/jax_backend.md` (usage, NumPy counterparts, API
+      reference) in the nav, linked from the home page; strict build passes
+      without JAX installed.*
+- [x] **README example.** The current statistic (`nansum` of the power) is
       a toy. Replace it with a small Gaussian likelihood against a fixed
       data vector so it shows the intended use.
-- [ ] **Precision.** The README example runs in float32 by default and the
+      *Done: fits bias, sigma_v and beam width to mock data with a
+      field-level likelihood (L-BFGS-B with JAX gradients, errors from
+      the Hessian); all within 1 sigma. `test_readme_example_recovers_parameters`
+      runs the README code as written.*
+- [x] **Precision.** The README example runs in float32 by default and the
       tests use float64. State which one users should use for inference.
-- [ ] **Review `jax_backend.py` by hand.** The patch is machine-generated.
+      *Done: README and docs say to use double precision, as the tests
+      do. Single precision also converged in the example fit.*
+- [x] **Review `jax_backend.py` by hand.** The patch is machine-generated.
       Parity and finite-difference tests pass, but the code still needs
       the normal review. One kernel at a time:
   - [x] `gaussian_density`: normalisation and statistics correct. Added a

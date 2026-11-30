@@ -21,6 +21,10 @@ The following optional dependencies are needed for some of the foreground modell
 * `lmfit`
 * `multiprocessing`
 
+To differentiate the Gaussian density, redshift-space distortion, beam and
+power spectrum steps with JAX, install the optional extra with
+`pip install '.[jax]'` (see [JAX backend](jax_backend.md)).
+
 If you would like to use COLA to generate fast, approximate N-body simulations (see the 
 [``CosmoBox.realise_density_cola()``](box.md) method), please install [pycola3](https://github.com/philbull/pycola3).
 

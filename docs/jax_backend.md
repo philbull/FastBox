@@ -1,0 +1,44 @@
+# JAX backend
+
+`fastbox.jax_backend` provides JAX versions of the Gaussian density,
+linear redshift-space distortion, Gaussian beam and power spectrum steps,
+so a likelihood built from them can be differentiated with `jax.grad` and
+compiled with `jax.jit`. It needs the optional JAX dependency:
+`pip install '.[jax]'`. The rest of FastBox works without JAX.
+
+## How to use it
+
+1. **Set up fixed inputs outside JAX transformations.** Use
+   `CosmoBox.matter_power_grid` for P(k) on the FFT grid,
+   `prepare_rsd` for the line-of-sight geometry, growth rate and aH,
+   `CosmoBox.pixel_array` for the beam, and `prepare_power_bins` for the
+   power spectrum shells. These call pyCCL, which is not differentiable.
+2. **Pass them to the kernels** inside the function you differentiate. The
+   kernels only take arrays and numbers, so a differentiable cosmology code
+   could supply P(k), the growth rate and aH instead of pyCCL.
+3. **Keep the random draw fixed.** `gaussian_density` filters a white-noise
+   field that you supply, e.g. from `jax.random.normal`. Holding it fixed
+   gives pathwise gradients with respect to the other parameters; it can
+   also be a parameter itself, e.g. in Hamiltonian Monte Carlo.
+
+The README has a complete example that fits bias, velocity dispersion and
+beam width to mock data by maximising a field-level likelihood.
+
+## Agreement with the NumPy implementation
+
+Each kernel matches its NumPy counterpart to about 1e-12 in double
+precision (enable it with `jax.config.update("jax_enable_x64", True)`):
+
+| JAX kernel | NumPy counterpart |
+|---|---|
+| `gaussian_density` | `CosmoBox.realise_density` (same statistics; different random draws, so no seed reproduces a NumPy realisation) |
+| `linear_rsd_density` | `CosmoBox.linear_rsd_density` |
+| `convolve_gaussian_beam` | `GaussianBeamModel.convolve_fft` |
+| `estimate_power_spectrum` | `Power.estimate_weighted_power_spectrum` |
+
+Power spectrum shells are fixed, so there are no gradients with respect to
+the bin edges or the box geometry.
+
+## Reference
+
+::: fastbox.jax_backend

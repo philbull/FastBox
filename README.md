@@ -49,39 +49,78 @@ pip install git+https://github.com/ska-sa/katbeam.git
 
 ## Differentiable Gaussian-box pipeline
 
-Install the optional JAX extra with `pip install '.[jax]'`. Prepare the fixed
-box geometry and pyCCL inputs outside `jax.jit` and `jax.grad`. The kernels
-accept numerical inputs, so a differentiable cosmology can also supply the
-power grid and the background values in `RSDInputs`.
+`fastbox.jax_backend` has JAX versions of the Gaussian density, linear
+redshift-space distortion, Gaussian beam and power spectrum steps, so a
+likelihood built from them can be differentiated with `jax.grad` and compiled
+with `jax.jit`. Install the optional JAX extra with `pip install '.[jax]'`.
+
+Prepare the box geometry and pyCCL inputs (`matter_power_grid`,
+`prepare_rsd`, `pixel_array`, `prepare_power_bins`) outside JAX
+transformations. The kernels only take arrays and numbers, so a differentiable
+cosmology code could supply P(k), the growth rate and aH instead.
+
+The example makes mock data from known bias, velocity dispersion and beam
+width plus white noise, then recovers them by maximising a field-level
+Gaussian likelihood, with errors from its Hessian:
 
 ```python
 import jax
 import jax.numpy as jnp
+import numpy as np
+from scipy.optimize import minimize
 from fastbox.box import CosmoBox, default_cosmo
 from fastbox import jax_backend as fbj
 
-box = CosmoBox(default_cosmo, redshift=0.8, nsamp=16, realise_now=False)
+jax.config.update("jax_enable_x64", True)
+
+# Fixed geometry and pyCCL inputs, prepared outside JAX transformations
+box = CosmoBox(default_cosmo, redshift=0.8, box_scale=1000., nsamp=32,
+               realise_now=False)
 pk = box.matter_power_grid(linear=True)
 rsd = fbj.prepare_rsd(box)
-bins = fbj.prepare_power_bins(box)
 ang_x, ang_y = box.pixel_array()
-white_noise = jax.random.normal(jax.random.key(0), box.k.shape)
 
-def statistic(bias, sigma_v, beam_width):
-    field = fbj.gaussian_density(white_noise, pk, box.boxfactor)
-    field = fbj.linear_rsd_density(field, rsd, bias=bias, sigma_v=sigma_v)
-    field = fbj.convolve_gaussian_beam(field, ang_x, ang_y, beam_width)
-    _, power, _ = fbj.estimate_power_spectrum(field, bins, box.boxfactor)
-    return jnp.nansum(power)
+# One matter realisation, from a fixed white-noise draw
+key_signal, key_noise = jax.random.split(jax.random.key(0))
+white_noise = jax.random.normal(key_signal, box.k.shape)
+matter = fbj.gaussian_density(white_noise, pk, box.boxfactor)
 
-gradient = jax.jit(jax.grad(statistic, argnums=(0, 1, 2)))
-d_bias, d_sigma_v, d_beam = gradient(1.6, 120.0, 1.0)
+def model(params):
+    bias, sigma_v, beam_deg = params
+    field = fbj.linear_rsd_density(matter, rsd, bias=bias, sigma_v=sigma_v)
+    return fbj.convolve_gaussian_beam(field, ang_x, ang_y, beam_deg)
+
+# Mock data: known parameters plus white noise
+truth = np.array([1.5, 300.0, 1.0])  # bias, sigma_v (km/s), beam width (deg)
+noise_rms = 0.02
+data = model(truth) + noise_rms * jax.random.normal(key_noise, box.k.shape)
+
+def neg_log_likelihood(params):
+    return 0.5 * jnp.sum((data - model(params))**2) / noise_rms**2
+
+value_and_grad = jax.jit(jax.value_and_grad(neg_log_likelihood))
+
+def objective(params):
+    value, grad = value_and_grad(params)
+    return float(value), np.asarray(grad)
+
+fit = minimize(objective, x0=[1.0, 100.0, 0.5], jac=True, method="L-BFGS-B",
+               bounds=[(0.1, 5.0), (0.0, 1000.0), (0.1, 5.0)])
+covariance = np.linalg.inv(jax.hessian(neg_log_likelihood)(fit.x))
+errors = np.sqrt(np.diag(covariance))
+print(fit.x, errors)  # about [1.500, 301.4, 0.999] +/- [0.0015, 2.7, 0.0006]
 ```
 
-Keep the white-noise draw fixed when computing pathwise gradients. Use
-`JAX_ENABLE_X64=1` when comparing against the NumPy implementation in double
-precision. The catalogue, interpolated RSD, and foreground-cleaning routines
-use the existing NumPy/SciPy paths.
+The example holds the matter realisation fixed and fits only the bias, RSD
+and beam parameters. In a real analysis the white-noise field is unknown as
+well and would be sampled too, for example with Hamiltonian Monte Carlo,
+using gradients with respect to `white_noise`. To fit a power spectrum
+instead of a field, `fbj.estimate_power_spectrum(field, fbj.prepare_power_bins(box), box.boxfactor)`
+is differentiable too (shell membership is fixed).
+
+The example and the tests use double precision (`jax_enable_x64`). Use it
+whenever you compare results with the NumPy implementation. Catalogues,
+interpolated RSD and foreground cleaning are still NumPy/SciPy only.
 
 ## Current features
 

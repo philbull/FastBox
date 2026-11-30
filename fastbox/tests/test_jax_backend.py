@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -294,3 +296,24 @@ def test_beam_keeps_point_source_in_place_and_matches_numpy(make_box, nsamp):
         phase = np.sum(profile * np.exp(2j * np.pi * np.arange(n) / n))
         centroid = (np.angle(phase) * n / (2 * np.pi)) % n
         assert centroid == pytest.approx(pixel, abs=1e-9)
+
+
+def test_readme_example_recovers_parameters():
+    # Run the README example exactly as written, so that it keeps working,
+    # and check that the fit recovers the true parameters.
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    if not readme.exists():
+        pytest.skip("README.md is not available (installed package)")
+    text = readme.read_text()
+    section = text[text.index("## Differentiable Gaussian-box pipeline"):]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    namespace = {}
+    # The example switches on double precision globally; restore it after.
+    previous_x64 = jax.config.jax_enable_x64
+    try:
+        exec(compile(code, str(readme), "exec"), namespace)
+    finally:
+        jax.config.update("jax_enable_x64", previous_x64)
+    fit, truth, errors = namespace["fit"], namespace["truth"], namespace["errors"]
+    assert fit.success
+    assert np.all(np.abs((fit.x - truth) / errors) < 4.0)
