@@ -64,8 +64,10 @@ merging into `main`.
       shell, counting k and -k as independent; for a real field they are
       conjugate. Across 200 realisations (32^3, 1 Gpc) the scatter is 1.42x
       the reported error (median over shells). Affects the paper's Fig. 2
-      error bars. The JAX port copies it (documented). Fix on `main` with
-      sqrt(2/N), or count each conjugate pair once?
+      error bars. The JAX port copies it (documented). *Fix proposed on
+      `main` in philbull/FastBox#20 (counts each conjugate pair once),
+      waiting for Phil. Once merged, merge `main` here and port it to the
+      JAX estimator.*
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -100,13 +102,12 @@ merging into `main`.
         (case-insensitive) at two redshifts; test that unknown models raise;
         gradient test through `growth_rate` and `aH`. Negative `sigma_v`
         now acts like `|sigma_v|` everywhere, with a test (see Decisions).
-  - [ ] `convolve_gaussian_beam`: matches `GaussianBeamModel.convolve_fft`
-        exactly, including its bug: on even Nx/Ny the kernel is sampled at
-        half-pixel offsets, so the smoothed map shifts by half a pixel (and
-        beams up to about 1 px wide lose their Nyquist modes). Fixed for
-        all NumPy beams in philbull/FastBox#19 (branch `fix-beam-centring`).
-        *Waiting on #19:* once merged, merge `main` into this branch and
-        sample the JAX kernel at whole-pixel offsets to match.
+  - [x] `convolve_gaussian_beam`: matched `GaussianBeamModel.convolve_fft`
+        exactly, including its half-pixel shift on even Nx/Ny. Fixed for
+        the NumPy beams on `main` in philbull/FastBox#19 (merged
+        2026-11-30) and merged into this branch; the JAX kernel now samples
+        at the same whole-pixel offsets. Test: point sources stay in place
+        on odd, even and mixed grids, matching NumPy to 1e-12.
   - [x] `estimate_power_spectrum`: matches the NumPy estimator line for
         line (weight normalisation, shells, std/sqrt(N) errors, NaN for
         empty shells). Added a test of the gradient with respect to the

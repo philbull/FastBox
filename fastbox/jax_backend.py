@@ -99,8 +99,16 @@ def linear_rsd_density(field, rsd, bias=1.0, sigma_v=0.0, fog_model="lorentzian"
 
 
 def convolve_gaussian_beam(field, ang_x, ang_y, sigma_deg):
-    """Apply the periodic Gaussian beam on the two transverse axes."""
+    """Apply the periodic Gaussian beam on the two transverse axes.
+
+    ``ang_x`` and ``ang_y`` are the pixel coordinates from
+    ``box.pixel_array()``. As in ``BeamModel.kernel_offsets``, the kernel is
+    sampled at offsets from pixel (Nx//2, Ny//2), which are whole numbers of
+    pixels, so the beam does not shift the field on even-length axes.
+    """
     ang_x, ang_y = jnp.asarray(ang_x), jnp.asarray(ang_y)
+    ang_x = ang_x - ang_x[ang_x.size // 2]
+    ang_y = ang_y - ang_y[ang_y.size // 2]
     radius_squared = ang_x[:, None]**2 + ang_y[None, :]**2
     beam = jnp.exp(-0.5 * radius_squared / sigma_deg**2)
     beam /= jnp.sum(beam)

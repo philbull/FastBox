@@ -270,3 +270,27 @@ def test_power_gradient_matches_numpy_finite_difference(make_box):
         finite_difference = (numpy_loss(u + step * direction)
                              - numpy_loss(u - step * direction)) / (2 * step)
         np.testing.assert_allclose(directional, finite_difference, rtol=1e-7)
+
+
+@pytest.mark.parametrize("nsamp", [(31, 33, 3), (32, 34, 3), (32, 33, 3)])
+def test_beam_keeps_point_source_in_place_and_matches_numpy(make_box, nsamp):
+    # Same check as test_beams.py for the NumPy beams: on odd, even and
+    # mixed grids the smoothed point source stays on its pixel.
+    box = make_box(box_scale=(300., 320., 100.), nsamp=nsamp)
+    ang_x, ang_y = box.pixel_array()
+    width = 2.0 * (ang_x[1] - ang_x[0])
+    field = np.zeros(box.k.shape)
+    field[10, 12, :] = 1.0
+    with enable_x64():
+        smoothed = np.asarray(
+            fbj.convolve_gaussian_beam(field, ang_x, ang_y, width))
+    expected = GaussianBeamModel(box, width).convolve_fft(field)
+    np.testing.assert_allclose(smoothed, expected, rtol=1e-12, atol=1e-15)
+    image = smoothed[:, :, 0]
+    assert np.unravel_index(np.argmax(image), image.shape) == (10, 12)
+    for axis, pixel in ((1, 10), (0, 12)):
+        profile = image.sum(axis=axis)
+        n = profile.size
+        phase = np.sum(profile * np.exp(2j * np.pi * np.arange(n) / n))
+        centroid = (np.angle(phase) * n / (2 * np.pi)) % n
+        assert centroid == pytest.approx(pixel, abs=1e-9)
