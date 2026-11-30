@@ -236,3 +236,37 @@ def test_negative_sigma_v_acts_like_its_absolute_value(make_box):
         slope = jax.grad(loss)
         assert slope(300.0) < 0.0
         np.testing.assert_allclose(slope(-300.0), -slope(300.0), rtol=1e-12)
+
+
+def test_power_gradient_matches_numpy_finite_difference(make_box):
+    # Directional derivative, with respect to the field, of a loss built
+    # from weighted auto-power, its errors and weighted cross-power. Compare
+    # with central differences of the NumPy estimator. Random per-shell
+    # factors make the loss sensitive to each shell separately.
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    rng = np.random.default_rng(7)
+    u, v, direction = rng.normal(size=(3, *box.k.shape))
+    w1, w2 = rng.uniform(0.1, 1.0, size=(2, *box.k.shape))
+    bins = fbj.prepare_power_bins(box)
+    shell_factors = rng.uniform(0.5, 2.0, size=bins.centers.size)
+    power = Power(box)
+
+    def jax_loss(field):
+        _, auto, auto_err = fbj.estimate_power_spectrum(
+            field, bins, box.boxfactor, w1=w1)
+        _, cross, _ = fbj.estimate_power_spectrum(
+            field, bins, box.boxfactor, v, w1, w2)
+        return jnp.nansum(shell_factors * (auto + auto_err + cross))
+
+    def numpy_loss(field):
+        _, auto, auto_err = power.estimate_weighted_power_spectrum(field, w1=w1)
+        _, cross, _ = power.estimate_weighted_power_spectrum(field, v, w1, w2)
+        return np.nansum(shell_factors * (auto + auto_err + cross))
+
+    with enable_x64():
+        np.testing.assert_allclose(jax_loss(u), numpy_loss(u), rtol=1e-12)
+        directional = jnp.vdot(jax.jit(jax.grad(jax_loss))(u), direction)
+        step = 1e-6
+        finite_difference = (numpy_loss(u + step * direction)
+                             - numpy_loss(u - step * direction)) / (2 * step)
+        np.testing.assert_allclose(directional, finite_difference, rtol=1e-7)

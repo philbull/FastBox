@@ -115,6 +115,10 @@ def estimate_power_spectrum(field, bins, boxfactor, field2=None, w1=None, w2=Non
 
     Weights use the same mean-product normalisation as the NumPy estimator.
     Empty bins return NaN. Shell membership is fixed during differentiation.
+    As in ``Power.estimate_weighted_power_spectrum``, the error is the
+    standard deviation of the mode powers over sqrt(N). This counts k and -k
+    as independent although they are conjugate for a real field, so it is
+    about sqrt(2) smaller than the scatter across realisations.
     """
     weight1 = 1.0 if w1 is None else jnp.asarray(w1)
     modes = jnp.fft.fftn(field * weight1)

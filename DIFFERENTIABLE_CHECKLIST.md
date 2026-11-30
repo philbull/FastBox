@@ -59,6 +59,13 @@ merging into `main`.
       now acts like `|sigma_v|` in `jax_backend.linear_rsd_density`,
       `CosmoBox.linear_rsd_density` and `Power._get_fog_damping` (theory
       predictions). Results for `sigma_v >= 0` are unchanged.*
+- [ ] **Power error bars are about sqrt(2) too small (NumPy, on `main`).**
+      `Power.estimate_weighted_power_spectrum` reports std/sqrt(N) per
+      shell, counting k and -k as independent; for a real field they are
+      conjugate. Across 200 realisations (32^3, 1 Gpc) the scatter is 1.42x
+      the reported error (median over shells). Affects the paper's Fig. 2
+      error bars. The JAX port copies it (documented). Fix on `main` with
+      sqrt(2/N), or count each conjugate pair once?
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -100,7 +107,12 @@ merging into `main`.
         all NumPy beams in philbull/FastBox#19 (branch `fix-beam-centring`).
         *Waiting on #19:* once merged, merge `main` into this branch and
         sample the JAX kernel at whole-pixel offsets to match.
-  - [ ] `estimate_power_spectrum`
+  - [x] `estimate_power_spectrum`: matches the NumPy estimator line for
+        line (weight normalisation, shells, std/sqrt(N) errors, NaN for
+        empty shells). Added a test of the gradient with respect to the
+        field, through weighted auto-power, its errors and cross-power,
+        against finite differences of the NumPy estimator (agrees to
+        ~1e-9; the test allows 1e-7).
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section
       mentions the JAX backend, or leave it out until it is merged.
 
