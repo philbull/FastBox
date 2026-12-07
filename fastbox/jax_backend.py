@@ -143,6 +143,30 @@ def linear_rsd_density(field, rsd, bias=1.0, sigma_v=0.0, fog_model="lorentzian"
     return jnp.fft.ifftn(jnp.fft.fftn(field) * transfer).real
 
 
+def lognormal(field):
+    """JAX version of ``CosmoBox.lognormal``: exp(field), normalised to unit
+    mean over the box, minus 1."""
+    exp_field = jnp.exp(field)
+    return exp_field / jnp.mean(exp_field) - 1.0
+
+
+def generate_hi_mock(white_noise, pk, boxfactor, rsd, bias, Tb, sigma_nl=120.0,
+                     fog_model="gaussian"):
+    """JAX version of ``tracers.generate_hi_mock`` for a given white-noise field.
+
+    Gaussian density (``gaussian_density``), times the HI bias, log-normal
+    transform, linear RSD with FoG damping (``linear_rsd_density`` with unit
+    bias), then the brightness temperature ``Tb * (1 + delta)``. The NumPy
+    version takes its bias and Tb from ``HITracer`` (``bias_HI()`` and
+    ``signal_amplitude()``), which also accept JAX values. ``rsd`` comes
+    from ``prepare_rsd``.
+    """
+    matter = gaussian_density(white_noise, pk, boxfactor)
+    delta = linear_rsd_density(lognormal(bias * matter), rsd, bias=1.0,
+                               sigma_v=sigma_nl, fog_model=fog_model)
+    return Tb * (1.0 + delta)
+
+
 def convolve_gaussian_beam(field, ang_x, ang_y, sigma_deg):
     """Apply the periodic Gaussian beam on the two transverse axes.
 

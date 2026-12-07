@@ -101,7 +101,9 @@ class TracerModel(object):
             bias (float):
                 Bias at given redshift.
         """
-        return b0 * np.sqrt(1. + redshift)
+        # Power rather than np.sqrt, so that JAX values (e.g. a redshift
+        # being differentiated) also work
+        return b0 * (1. + redshift)**0.5
 
 
 

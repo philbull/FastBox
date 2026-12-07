@@ -146,6 +146,13 @@ steps below are done.
 | `predict_galaxy_power_spectrum` | `Power.predict_galaxy_power_spectrum` (incl. the CIC window) | Step 1 |
 | `predict_cross_spectrum` | `Power.predict_cross_spectrum` | Step 1 |
 | `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum`, `rsd=True` part (P(k) passed in) | Step 1 |
+| `lognormal` | `CosmoBox.lognormal` | Step 2 |
+| `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) | Step 2 |
+
+Work with JAX as they are (tested, no JAX version needed): the
+`HITracer` formulas `bias_HI`, `Omega_HI` and `signal_amplitude`
+(except the `hall` formula with respect to redshift, which calls pyCCL),
+and `TracerModel.linear_bias` and `signal_amplitude` (Step 2).
 
 Setup helpers, which call pyCCL and run outside JAX transformations:
 `prepare_rsd`, `prepare_power_bins`, `prepare_prediction`, plus
@@ -169,8 +176,13 @@ and gradient tests.
       values, as in `GaussianBeamModel`) and two unused `R_nl` lines. The
       continuous `get_window_correction_grid` is not used by the predictors
       and has no parameters, so it is not ported.*
-- [ ] 2. **Log-normal field** (`CosmoBox.lognormal`) and the HI signal
-      amplitude and bias formulas (`tracers.py`).
+- [x] 2. **Log-normal field** (`CosmoBox.lognormal`) and the HI signal
+      amplitude and bias formulas (`tracers.py`). *Done: JAX `lognormal`
+      and `generate_hi_mock` (parity to 1e-12; gradients with respect to
+      the field, bias, Tb and sigma_nl agree with NumPy finite differences
+      to 1e-8). The tracer formulas already worked with JAX except
+      `TracerModel.linear_bias` with respect to redshift (`np.sqrt`, now
+      `**0.5`); a test covers them.*
 - [ ] 3. **Velocity and potential fields, smoothing**
       (`realise_velocity`, `realise_potential`, `smooth_field`,
       `apply_transfer_fn`).

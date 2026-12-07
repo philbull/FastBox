@@ -35,6 +35,8 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 |---|---|
 | `gaussian_density` | `CosmoBox.realise_density` (same statistics; different random draws, so no seed reproduces a NumPy realisation) |
 | `linear_rsd_density` | `CosmoBox.linear_rsd_density` |
+| `lognormal` | `CosmoBox.lognormal` |
+| `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) |
 | `convolve_gaussian_beam` | `GaussianBeamModel.convolve_fft` |
 | `estimate_power_spectrum` | `Power.estimate_weighted_power_spectrum` |
 | `predict_hi_power_spectrum` | `Power.predict_hi_power_spectrum` |
@@ -44,6 +46,13 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 
 Power spectrum shells are fixed, so there are no gradients with respect to
 the bin edges or the box geometry.
+
+Some NumPy code already accepts JAX values and needs no JAX version: the
+`HITracer` formulas (`bias_HI`, `Omega_HI`, `signal_amplitude`) and
+`TracerModel.linear_bias` can be differentiated with respect to their
+parameters and the redshift. The exception is `signal_amplitude(formula="hall")`,
+which calls pyCCL with the redshift, so it is differentiable with respect to
+`OmegaHI0` but not z.
 
 ## Reference
 

@@ -419,3 +419,88 @@ def test_prediction_gradients_match_numpy(make_box, theory, kind, params, steps)
         fd = (numpy_loss(values, pkm + step * direction)
               - numpy_loss(values, pkm - step * direction)) / (2 * step)
         np.testing.assert_allclose(jnp.vdot(grad_pk, direction), fd, rtol=1e-6)
+
+
+def test_lognormal_matches_numpy_with_gradient(make_box):
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    rng = np.random.default_rng(10)
+    field, direction = 0.5 * rng.normal(size=(2, *box.k.shape))
+    weights = rng.normal(size=box.k.shape)
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(fbj.lognormal(field), box.lognormal(field),
+                                   rtol=1e-12, atol=1e-14)
+
+        def loss(f):
+            return jnp.sum(weights * fbj.lognormal(f))
+
+        directional = jnp.vdot(jax.grad(loss)(field), direction)
+    step = 1e-6
+    finite_difference = (np.sum(weights * box.lognormal(field + step * direction))
+                         - np.sum(weights * box.lognormal(field - step * direction))
+                         ) / (2 * step)
+    np.testing.assert_allclose(directional, finite_difference, rtol=1e-7)
+
+
+def test_hi_mock_matches_numpy_pipeline_with_gradients(make_box):
+    # Same steps as tracers.generate_hi_mock, applied with the NumPy methods
+    # to the same Gaussian field (the NumPy function draws its own).
+    from fastbox.tracers import HITracer
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    pk = box.matter_power_grid(linear=True)
+    tracer = HITracer(box)
+    rsd = fbj.prepare_rsd(box)
+    with jax.enable_x64(True):
+        white_noise = jax.random.normal(jax.random.key(4), pk.shape)
+        matter = np.asarray(fbj.gaussian_density(white_noise, pk, box.boxfactor))
+
+    def numpy_mock(bias, Tb, sigma_nl):
+        delta_ln = box.lognormal(matter * bias)
+        delta_s = box.linear_rsd_density(delta_x=delta_ln, sigma_v=sigma_nl,
+                                         fog_model="gaussian")
+        return Tb * (1. + delta_s)
+
+    params = np.array([tracer.bias_HI(), tracer.signal_amplitude(), 120.0])
+    weights = np.random.default_rng(11).normal(size=pk.shape)
+
+    def jax_loss(p):
+        cube = fbj.generate_hi_mock(white_noise, pk, box.boxfactor, rsd, *p)
+        return jnp.sum(weights * cube)
+
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(
+            fbj.generate_hi_mock(white_noise, pk, box.boxfactor, rsd, *params),
+            numpy_mock(*params), rtol=1e-12)
+        derivative = jax.jit(jax.grad(jax_loss))(params)
+    for i, step in enumerate((1e-6, 1e-7, 1e-3)):
+        shift = np.zeros(3)
+        shift[i] = step
+        fd = (np.sum(weights * numpy_mock(*(params + shift)))
+              - np.sum(weights * numpy_mock(*(params - shift)))) / (2 * step)
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-6)
+
+
+def test_tracer_formulas_work_with_jax(make_box):
+    # The HI and generic tracer formulas are plain arithmetic, so they take
+    # JAX values directly; check their gradients against finite differences.
+    # (The 'hall' Tb formula calls pyCCL with the redshift, so it is only
+    # differentiable with respect to its parameters, not z.)
+    from fastbox.tracers import HITracer, TracerModel
+    box = make_box(nsamp=8)
+    cases = {
+        "bias_HI wrt bHI0": (lambda b: HITracer(box, bHI0=b).bias_HI(), 0.677105),
+        "bias_HI wrt z": (lambda z: HITracer(box).bias_HI(redshift=z), 0.8),
+        "Omega_HI wrt OmegaHI0":
+            (lambda o: HITracer(box, OmegaHI0=o).Omega_HI(), 0.000486),
+        "Tb powerlaw wrt z":
+            (lambda z: HITracer(box).signal_amplitude(redshift=z), 0.8),
+        "Tb hall wrt OmegaHI0":
+            (lambda o: HITracer(box, OmegaHI0=o).signal_amplitude(formula="hall"),
+             0.000486),
+        "linear_bias wrt b0": (lambda b: TracerModel(box).linear_bias(b, 0.8), 1.2),
+        "linear_bias wrt z": (lambda z: TracerModel(box).linear_bias(1.2, z), 0.8),
+    }
+    with jax.enable_x64(True):
+        for name, (f, x) in cases.items():
+            step = 1e-6 * x
+            fd = (f(x + step) - f(x - step)) / (2 * step)
+            np.testing.assert_allclose(jax.grad(f)(x), fd, rtol=1e-8, err_msg=name)
