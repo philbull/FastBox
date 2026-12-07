@@ -130,12 +130,60 @@ merging into `main`.
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section
       mentions the JAX backend, or leave it out until it is merged.
 
-## Out of scope for now (needs a modelling decision, not just a port)
+## Porting the NumPy-only parts (agreed 2026-12-07)
 
-- Galaxy/halo catalogues: Poisson sampling has no pathwise gradient, and
-  the output arrays vary in length. For inference, use the expected-count
-  field or a Poisson likelihood.
-- Interpolated RSD (`scipy.interpolate.griddata` on displaced coordinates):
-  needs a JAX remapping scheme with explicit periodicity.
-- Foreground cleaning/PCA: a fixed projector is easy. A data-dependent
-  fit needs care where retained and discarded eigenvalues are close.
+One pushed step at a time, each with parity tests against the NumPy code
+and gradient tests.
+
+- [ ] 1. **Power-spectrum predictors**: `Power.predict_matter_power_spectrum`,
+      `predict_hi_power_spectrum`, `predict_galaxy_power_spectrum`,
+      `predict_cross_spectrum`, and the mass-assignment window
+      (`get_discrete_window_correction`).
+- [ ] 2. **Log-normal field** (`CosmoBox.lognormal`) and the HI signal
+      amplitude and bias formulas (`tracers.py`).
+- [ ] 3. **Velocity and potential fields, smoothing**
+      (`realise_velocity`, `realise_potential`, `smooth_field`,
+      `apply_transfer_fn`).
+- [ ] 4. **Noise**: `NoiseModel.realise_radiometer_noise` and
+      `meerklass.hitmap_thermal_noise`.
+- [ ] 5. **Filters**: `mean_spectrum_filter`, `angular_bandpass_filter`,
+      then `pca_filter`, `meerklass.pca_masked_weighted` and
+      `pca_transfer_function`. PCA gradients are unstable where retained
+      and discarded eigenvalues are close; a fixed projector avoids that.
+- [ ] 6. **Diffuse foregrounds**: `ForegroundModel` (amplitude and
+      spectral-index fields, `construct_cube`).
+- [ ] 7. **Mesh assignment and particle RSD**: `GalaxyTracer.generate_mesh`
+      (CIC is differentiable with respect to positions, NGP is not) and a
+      replacement for the `griddata`-based `interpolated_rsd_density` /
+      `apply_rsd` (needs a remapping scheme with explicit periodicity).
+- [ ] 8. **Catalogues**: galaxies, halos and point sources. Poisson
+      sampling has no pathwise gradient and returns variable-length
+      arrays, so for inference use the expected-count field or a Poisson
+      likelihood. Needs a design decision before porting.
+- [ ] `forecast.py`: reportedly works with JAX inputs already
+      (`fisher_bandpowers` differentiates with respect to `fsky`); add a
+      test rather than port.
+
+## Kept in NumPy (for Phil to check)
+
+Not planned for JAX. Phil: tick to agree, or move an item up if you want
+it ported.
+
+- [ ] COLA (`realise_density_cola`): wraps the external `pycola3` code.
+- [ ] Global Sky Model and Planck foregrounds (`GlobalSkyModel`,
+      `PlanckSkyModel`): built from healpy sky maps.
+- [ ] ICA, kernel PCA, NMF and Gaussian-process filters (`ica_filter`,
+      `kernel_pca_filter*`, `nmf_filter`, `gpr_filter`): scikit-learn and
+      GPy black boxes. Also `bandpower_pca_filter`.
+- [ ] Least-squares point-source fitting (`LSQfitting`).
+- [ ] Voids (`voids.py`): the watershed segmentation is discrete.
+- [ ] Inpainting (`inpaint.py`): a separate topic.
+- [ ] KatBeam and Zernike beams: KatBeam needs the external `katbeam`
+      package, and `ZernikeBeamModel.beam_cube` is broken on `main`
+      (undefined `pol`).
+- [ ] Correlation-function and bispectrum estimators
+      (`estimate_correlation_function`, `estimate_equilateral_bispectrum`):
+      portable, but lower priority. Could be added after step 8.
+- [ ] Utilities in `analysis.py` and the MeerKLASS file loaders.
+- [ ] Cosmology (pyCCL): stays in NumPy; gradients with respect to
+      cosmology would need jax-cosmo or an emulator (see Decisions).
