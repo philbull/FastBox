@@ -377,7 +377,8 @@ it ported.
       `PointSourceModel.construct_cube`): random draws with no gradient;
       use `expected_counts` + `poisson_log_likelihood` (step 8). Note:
       `HaloDistribution.construct_bins` is broken on `main` (uses
-      `ccl.massfunction`, removed from pyCCL, and an undefined `cosmo`).
+      `ccl.massfunction`, removed from pyCCL, and an undefined `cosmo`);
+      fix proposed in philbull/FastBox#25.
 - [ ] `forecast.py` pyCCL helpers (`lmax_for_redshift`,
       `lmin_for_redshift`, `number_density_to_area_density`,
       `tracer_spectro`).
