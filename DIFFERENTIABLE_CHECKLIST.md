@@ -130,6 +130,27 @@ merging into `main`.
 - [ ] **JOSS paper.** Decide whether the paper's Software Design section
       mentions the JAX backend, or leave it out until it is merged.
 
+## Ported to JAX
+
+Everything in `fastbox/jax_backend.py`, with the NumPy code it mirrors.
+Keep this list and the table in `docs/jax_backend.md` up to date as
+steps below are done.
+
+| JAX function | NumPy counterpart | Added |
+|---|---|---|
+| `gaussian_density` | `CosmoBox.realise_density` (same statistics, different random draws) | Phil's patch; reviewed |
+| `linear_rsd_density` | `CosmoBox.linear_rsd_density` | Phil's patch; reviewed |
+| `convolve_gaussian_beam` | `GaussianBeamModel.convolve_fft` | Phil's patch; reviewed, fixed with #19 |
+| `estimate_power_spectrum` | `Power.estimate_power_spectrum` / `estimate_weighted_power_spectrum` | Phil's patch; reviewed |
+| `predict_hi_power_spectrum` | `Power.predict_hi_power_spectrum` | Step 1 |
+| `predict_galaxy_power_spectrum` | `Power.predict_galaxy_power_spectrum` (incl. the CIC window) | Step 1 |
+| `predict_cross_spectrum` | `Power.predict_cross_spectrum` | Step 1 |
+| `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum`, `rsd=True` part (P(k) passed in) | Step 1 |
+
+Setup helpers, which call pyCCL and run outside JAX transformations:
+`prepare_rsd`, `prepare_power_bins`, `prepare_prediction`, plus
+`CosmoBox.matter_power_grid` (NumPy, from Phil's patch).
+
 ## Porting the NumPy-only parts (agreed 2026-12-07)
 
 One pushed step at a time, each with parity tests against the NumPy code
