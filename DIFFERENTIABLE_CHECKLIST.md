@@ -95,11 +95,15 @@ merging into `main`.
       formula is also doubtful: delta is already at the box redshift, so
       the extra D(a) double-counts growth, and Poisson's equation gives
       Phi = -3/2 Omega_m H0^2 delta / (a k^2) (note the sign). The JAX
-      version mirrors the current output. Fix, or document as delta/k^2?
+      version mirrors the current output. *Fix proposed in
+      philbull/FastBox#22 (Phi = -3/2 Omega_m H0^2 delta / (a k^2), in
+      (km/s)^2; asks Phil to confirm the convention). Once merged, merge
+      `main` here and update the JAX `realise_potential`.*
 - [ ] **`CosmoBox.smooth_field` drops the mean (NumPy, on `main`).** The
       top-hat window is 0/0 at k = 0 and `nan_to_num` sets it to 0, but
       W(0) = 1. Only matters for fields with non-zero mean. The JAX version
-      uses W(0) = 1. Fix `window1` at x = 0?
+      uses W(0) = 1. *Fix proposed in philbull/FastBox#21 (series near
+      x = 0); the JAX version already matches it.*
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
