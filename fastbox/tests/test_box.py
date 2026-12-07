@@ -2,6 +2,7 @@
 
 import pytest
 import numpy as np
+import pyccl as ccl
 from fastbox.box import CosmoBox, default_cosmo
 
 def test_gaussian_box():
@@ -176,3 +177,27 @@ def test_box_builtin_tests():
     assert np.isclose(s1, s2)
 
 
+
+
+def test_interpolated_rsd_density_has_kaiser_boost():
+    """On large scales the remapped field follows P_s/P_r = (1 + f mu^2)^2,
+    and the remapping conserves mass."""
+    np.random.seed(3)
+    box = CosmoBox(cosmo=default_cosmo, box_scale=1000., nsamp=96, redshift=0.8,
+                   realise_now=False)
+    delta_x = box.realise_density()
+    vel_z = np.fft.ifftn(box.realise_velocity(delta_x=delta_x, inplace=False)[2]).real
+    delta_s = box.interpolated_rsd_density(delta_x=delta_x, velocity_z=vel_z)
+    np.testing.assert_allclose(np.mean(delta_s), np.mean(delta_x), atol=1e-12)
+
+    f = ccl.growth_rate(box.cosmo, box.scale_factor)
+    k1 = 2. * np.pi * np.fft.fftfreq(96, d=1000. / 96)
+    kx, ky, kz = np.meshgrid(k1, k1, k1, indexing='ij')
+    k = np.sqrt(kx**2 + ky**2 + kz**2)
+    mu2 = np.divide(kz**2, k**2, out=np.zeros_like(k), where=k > 0)
+    p_real = np.abs(np.fft.fftn(delta_x))**2
+    p_red = np.abs(np.fft.fftn(delta_s))**2
+    for lo, hi in ((0., 0.2), (0.4, 0.6), (0.8, 1.01)):
+        sel = (k > 0) & (k < 0.04) & (mu2 >= lo) & (mu2 < hi)
+        kaiser = (1. + f * np.mean(mu2[sel]))**2
+        assert abs(np.sum(p_red[sel]) / np.sum(p_real[sel]) / kaiser - 1.) < 0.03
