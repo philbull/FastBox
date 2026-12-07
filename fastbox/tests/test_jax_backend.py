@@ -825,3 +825,108 @@ def test_pca_transfer_function_matches_numpy(make_box):
                                         fbj.prepare_power_bins(box), box.boxfactor)
     for g, e in zip(got, expected):
         np.testing.assert_allclose(g, e, rtol=1e-8)
+
+
+def _foreground_box(make_box):
+    # Non-square pixels and an odd/even mix, to check axis handling
+    return make_box(box_scale=(800., 1200., 300.), nsamp=(12, 15, 6))
+
+
+def _seeded(fn, seed):
+    np.random.seed(seed)
+    return fn()
+
+
+@pytest.mark.parametrize("smoothing", [None, 1.3])
+def test_foreground_amp_matches_numpy_with_gradients(make_box, smoothing):
+    from fastbox.foregrounds import ForegroundModel
+    box = _foreground_box(make_box)
+    inputs = fbj.prepare_foreground(box)
+    model = ForegroundModel(box)
+    shape = box.Kx[:, :, 0].shape
+    np.random.seed(7)
+    re, im = np.random.normal(0., 1., shape), np.random.normal(0., 1., shape)
+    params = np.array([50.0, -2.4, 3.0] + ([smoothing] if smoothing else []))
+
+    def numpy_amp(p):
+        return _seeded(lambda: model.realise_foreground_amp(
+            p[0], p[1], p[2], smoothing_scale=p[3] if smoothing else None), 7)
+
+    weights = np.random.default_rng(41).normal(size=shape)
+    with jax.enable_x64(True):
+        def jax_amp(p):
+            return fbj.realise_foreground_amp(re, im, inputs, p[0], p[1], p[2],
+                                              smoothing_scale=p[3] if smoothing else None)
+        np.testing.assert_allclose(jax.jit(jax_amp)(params), numpy_amp(params),
+                                   rtol=1e-12, atol=1e-12)
+        derivative = jax.grad(lambda p: jnp.sum(weights * jax_amp(p)))(params)
+    for i in range(len(params)):
+        shift = np.zeros(len(params))
+        shift[i] = 1e-6 * abs(params[i])
+        fd = (np.sum(weights * numpy_amp(params + shift))
+              - np.sum(weights * numpy_amp(params - shift))) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-6)
+
+
+def test_spectral_index_matches_numpy_with_gradients(make_box):
+    from fastbox.foregrounds import ForegroundModel
+    box = _foreground_box(make_box)
+    inputs = fbj.prepare_foreground(box)
+    model = ForegroundModel(box)
+    unit = _seeded(lambda: np.random.normal(0., 1., box.Kx[:, :, 0].shape), 8)
+    params = np.array([-2.7, 0.2, 2.1])
+
+    def numpy_index(p):
+        return _seeded(lambda: model.realise_spectral_index(*p), 8)
+
+    weights = np.random.default_rng(42).normal(size=unit.shape)
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(fbj.realise_spectral_index(unit, inputs, *params),
+                                   numpy_index(params), rtol=1e-12)
+        derivative = jax.grad(lambda p: jnp.sum(
+            weights * fbj.realise_spectral_index(unit, inputs, *p)))(params)
+    for i in range(3):
+        # Linear in mean and std, and the kernel radius stays fixed, so a
+        # larger step avoids cancellation without truncation error
+        shift = np.zeros(3)
+        shift[i] = 1e-4 * abs(params[i])
+        fd = (np.sum(weights * numpy_index(params + shift))
+              - np.sum(weights * numpy_index(params - shift))) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-6)
+
+
+@pytest.mark.parametrize("sigma", [(0.0, 0.0), (0.7, 2.9), (3.1, 11.0), (12.0, 0.0)])
+def test_periodic_gaussian_filter_matches_scipy(sigma):
+    # Includes kernels wider than the grid (wrapped several times) and
+    # unsmoothed axes
+    from scipy.ndimage import gaussian_filter
+    field = np.random.default_rng(43).normal(size=(12, 15))
+    with jax.enable_x64(True):
+        got = fbj._periodic_gaussian_filter(field, sigma)
+    np.testing.assert_allclose(got, gaussian_filter(field, sigma=sigma, mode="wrap"),
+                               rtol=1e-12, atol=1e-14)
+
+
+def test_foreground_cube_matches_numpy_with_gradients(make_box):
+    from fastbox.foregrounds import ForegroundModel
+    box = _foreground_box(make_box)
+    model = ForegroundModel(box)
+    frequency = fbj.prepare_foreground(box).frequency
+    rng = np.random.default_rng(44)
+    amps = rng.lognormal(size=box.Kx[:, :, 0].shape)
+    index_map = rng.normal(-2.7, 0.1, size=amps.shape)
+    weights = rng.normal(size=box.k.shape)
+    with jax.enable_x64(True):
+        for index in (-2.55, index_map):
+            np.testing.assert_allclose(fbj.construct_foreground_cube(amps, index, frequency, 140.),
+                                       model.construct_cube(amps, index, freq_ref=140.),
+                                       rtol=1e-12)
+        derivative = jax.grad(lambda p: jnp.sum(weights * fbj.construct_foreground_cube(
+            amps, p[0], frequency, p[1])))(np.array([-2.55, 140.]))
+    for i, shift in enumerate(([1e-6, 0.], [0., 1e-4])):
+        shift = np.array(shift)
+        plus, minus = np.array([-2.55, 140.]) + shift, np.array([-2.55, 140.]) - shift
+        fd = (np.sum(weights * model.construct_cube(amps, plus[0], freq_ref=plus[1]))
+              - np.sum(weights * model.construct_cube(amps, minus[0], freq_ref=minus[1]))
+              ) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-7)

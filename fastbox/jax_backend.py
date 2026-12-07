@@ -46,6 +46,13 @@ class NoiseInputs(NamedTuple):
     pixel_solid_angle: float
 
 
+class ForegroundInputs(NamedTuple):
+    ell_scaled: np.ndarray
+    dft_norm: float
+    pixel_width_deg: tuple
+    frequency: np.ndarray
+
+
 class PredictionInputs(NamedTuple):
     k: np.ndarray
     k_parallel_squared: np.ndarray
@@ -110,6 +117,24 @@ def prepare_noise(box, redshift=None):
     ang_x, ang_y = box.pixel_array(redshift=redshift)
     return NoiseInputs(frequency, abs(frequency[1] - frequency[0]),
                        (ang_x[1] - ang_x[0]) * (ang_y[1] - ang_y[0]))
+
+
+def prepare_foreground(box, redshift=None):
+    """Prepare the angular grid and frequencies for the ``ForegroundModel``
+    functions: the scaled multipole ell/1000 of each transverse mode, the
+    2D DFT normalisation, the pixel widths (deg) and the frequencies (MHz).
+    """
+    if redshift is None:
+        redshift = box.redshift
+    r = ccl.comoving_angular_distance(box.cosmo, 1.0 / (1.0 + redshift))
+    k_perp = 2.0 * np.pi * np.sqrt((box.Kx[:, :, 0] / box.Lx)**2
+                                   + (box.Ky[:, :, 0] / box.Ly)**2)
+    ang_x, ang_y = box.pixel_array(redshift=redshift)
+    widths = (float(np.median(np.abs(np.diff(ang_x)))),
+              float(np.median(np.abs(np.diff(ang_y)))))
+    return ForegroundInputs(0.5 * k_perp * r / 1000.0,
+                            (box.Nx * box.Ny)**2 / (box.Lx * box.Ly),
+                            widths, box.freq_array(redshift=redshift))
 
 
 def _power_bins(box, k):
@@ -417,6 +442,81 @@ def pca_transfer_function(data_cube, cleaned_cube, mocks, nmodes, bins, boxfacto
 
     per_mock = jax.lax.map(one, jnp.asarray(mocks))
     return per_mock, jnp.mean(per_mock, axis=0)
+
+
+def _periodic_gaussian_filter(field, sigma_pixels, truncate=4.0):
+    """``scipy.ndimage.gaussian_filter(field, sigma, mode='wrap')`` on the
+    first two axes, differentiable with respect to ``sigma``.
+
+    Uses scipy's kernel (sampled Gaussian truncated at
+    ``int(truncate * sigma + 0.5)`` pixels, normalised to unit sum),
+    wrapped onto the periodic grid and applied by FFT. The kernel is
+    evaluated out to 4 grid lengths, so it matches scipy for sigma up to
+    one grid length; wider kernels are cut there (the field is then
+    nearly uniform anyway). A zero sigma leaves the axis unchanged.
+    """
+    for axis, sigma in enumerate(sigma_pixels):
+        n = field.shape[axis]
+        offsets = np.arange(-4 * n, 4 * n + 1)
+        radius = jnp.floor(truncate * sigma + 0.5)
+        safe_sigma = jnp.where(sigma > 0.0, sigma, 1.0)
+        weights = jnp.where(np.abs(offsets) <= radius,
+                            jnp.exp(-0.5 * (offsets / safe_sigma)**2), 0.0)
+        kernel = segment_sum(weights / jnp.sum(weights), offsets % n, num_segments=n)
+        shape = [1] * field.ndim
+        shape[axis] = n
+        field = jnp.fft.ifft(jnp.fft.fft(field, axis=axis)
+                             * jnp.fft.fft(kernel).reshape(shape), axis=axis).real
+    return field
+
+
+def realise_foreground_amp(white_noise_re, white_noise_im, inputs, amp, beta,
+                           monopole, smoothing_scale=None):
+    """JAX version of ``ForegroundModel.realise_foreground_amp``.
+
+    ``white_noise_re`` and ``white_noise_im`` are unit normal draws on the
+    transverse grid (NumPy draws the real parts, then the imaginary parts);
+    ``inputs`` comes from ``prepare_foreground``. Angular power spectrum
+    C(ell) = amp (ell/1000)^beta without the ell = 0 mode, plus
+    ``monopole``, optionally smoothed by a periodic Gaussian of
+    ``smoothing_scale`` degrees. Differentiable with respect to amp, beta,
+    monopole and smoothing_scale.
+    """
+    ell = jnp.asarray(inputs.ell_scaled)
+    nonzero = ell > 0.0
+    safe_ell = jnp.where(nonzero, ell, 1.0)
+    amplitude = jnp.where(nonzero, jnp.sqrt(amp * inputs.dft_norm) * safe_ell**(0.5 * beta), 0.0)
+    fg_k = (jnp.asarray(white_noise_re) + 1j * jnp.asarray(white_noise_im)) * amplitude
+    fg_x = jnp.fft.ifftn(fg_k).real + monopole
+    if smoothing_scale is not None:
+        fg_x = _periodic_gaussian_filter(
+            fg_x, [smoothing_scale / width for width in inputs.pixel_width_deg])
+    return fg_x
+
+
+def realise_spectral_index(white_noise, inputs, mean_spec_idx, std_spec_idx,
+                           smoothing_scale):
+    """JAX version of ``ForegroundModel.realise_spectral_index``.
+
+    ``white_noise`` holds unit normal draws on the transverse grid. The
+    map mean + std * white_noise is smoothed by a periodic Gaussian of
+    ``smoothing_scale`` degrees, as in NumPy.
+    """
+    alpha = mean_spec_idx + std_spec_idx * jnp.asarray(white_noise)
+    return _periodic_gaussian_filter(
+        alpha, [smoothing_scale / width for width in inputs.pixel_width_deg])
+
+
+def construct_foreground_cube(amps, spectral_idx, frequency, freq_ref=130.0):
+    """JAX version of ``ForegroundModel.construct_cube``.
+
+    ``amps`` is a 2D amplitude map; ``spectral_idx`` a 2D map or a scalar
+    (the NumPy method needs a Python float for a scalar, so it cannot be
+    differentiated there); ``frequency`` in MHz, e.g.
+    ``prepare_foreground(box).frequency``.
+    """
+    ratio = jnp.asarray(frequency) / freq_ref
+    return jnp.asarray(amps)[..., None] * ratio**jnp.asarray(spectral_idx)[..., None]
 
 
 def lognormal(field):

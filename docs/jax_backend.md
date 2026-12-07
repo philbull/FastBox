@@ -54,6 +54,9 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `pca_filter` | `filters.pca_filter` (cleaned field only; no `fit_powerlaw`) |
 | `pca_masked_weighted` | `meerklass.pca_masked_weighted` (cleaned cube only) |
 | `pca_transfer_function` | `filters.pca_transfer_function` (takes an array of mocks instead of `mock_fn`) |
+| `realise_foreground_amp` | `ForegroundModel.realise_foreground_amp` (from given unit normal draws) |
+| `realise_spectral_index` | `ForegroundModel.realise_spectral_index` (from given unit normal draws) |
+| `construct_foreground_cube` | `ForegroundModel.construct_cube` (also with a traced scalar spectral index) |
 | `leading_projector` | projector onto the leading eigenvectors, used by the PCA filters |
 
 Power spectrum shells are fixed, so there are no gradients with respect to

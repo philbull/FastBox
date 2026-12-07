@@ -196,6 +196,9 @@ steps below are done.
 | `pca_filter` | `filters.pca_filter` (cleaned field only) | Step 5 |
 | `pca_masked_weighted` | `meerklass.pca_masked_weighted` (cleaned cube only) | Step 5 |
 | `pca_transfer_function` | `filters.pca_transfer_function` (array of mocks) | Step 5 |
+| `realise_foreground_amp` | `ForegroundModel.realise_foreground_amp` | Step 6 |
+| `realise_spectral_index` | `ForegroundModel.realise_spectral_index` | Step 6 |
+| `construct_foreground_cube` | `ForegroundModel.construct_cube` | Step 6 |
 | `leading_projector` | (new) leading-eigenvector projector with a subspace gradient | Step 5 |
 
 Work with JAX as they are (tested, no JAX version needed):
@@ -206,7 +209,7 @@ and `TracerModel.linear_bias` and `signal_amplitude` (Step 2).
 
 Setup helpers, which call pyCCL and run outside JAX transformations:
 `prepare_rsd`, `prepare_power_bins`, `prepare_prediction`,
-`prepare_fourier`, `prepare_noise`, plus
+`prepare_fourier`, `prepare_noise`, `prepare_foreground`, plus
 `CosmoBox.matter_power_grid` (NumPy, from Phil's patch).
 
 ## Porting the NumPy-only parts (agreed 2026-12-07)
@@ -266,8 +269,20 @@ and gradient tests.
       `pca_filter(fit_powerlaw=True)` (`curve_fit`; marked FIXME in NumPy)
       and the `return_filter`/`return_modes` outputs (eigenvector signs are
       arbitrary). Band edges and `nmodes` get no gradient.*
-- [ ] 6. **Diffuse foregrounds**: `ForegroundModel` (amplitude and
-      spectral-index fields, `construct_cube`).
+- [x] 6. **Diffuse foregrounds**: `ForegroundModel` (amplitude and
+      spectral-index fields, `construct_cube`). *Done, with
+      `prepare_foreground`: the two field generators take unit normal
+      draws (NumPy's own draws reproduce the NumPy maps to 1e-12, with
+      and without smoothing, on non-square pixels); gradients with respect
+      to amp, beta, monopole, the mean and std of the index and both
+      smoothing scales agree with NumPy finite differences to 1e-6. The
+      `scipy.ndimage.gaussian_filter(mode='wrap')` smoothing is
+      reimplemented with scipy's truncated kernel, wrapped onto the grid
+      and applied by FFT, so the smoothing scale is differentiable (matches
+      scipy to 1e-12 for kernels up to one grid length; scipy's kernel
+      radius is a step function of the scale, so the gradient ignores
+      those jumps). `construct_cube` works with 2D JAX maps but not with a
+      traced scalar index, so it has a JAX version too.*
 - [ ] 7. **Mesh assignment and particle RSD**: `GalaxyTracer.generate_mesh`
       (CIC is differentiable with respect to positions, NGP is not) and a
       replacement for the `griddata`-based `interpolated_rsd_density` /
