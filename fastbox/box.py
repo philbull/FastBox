@@ -417,7 +417,15 @@ class CosmoBox(object):
                                method='linear'):
         """
         Remap the real-space density field to redshift-space using the line-of-
-        sight velocity field. This provides better results in small scales when comparing to linear_rsd_density
+        sight velocity field. Unlike linear_rsd_density, this follows the 
+        actual displacements, so it is not limited to linear theory.
+        
+        Each cell's mass, 1 + delta_x, is moved along the line of sight (z 
+        axis) to s = z + v_z / (a H), with periodic boundaries, and deposited 
+        onto the grid with linear (cloud-in-cell) weights. Mass is conserved, 
+        and on large scales the result has the Kaiser boost 
+        (1 + f mu^2)^2. The discrete deposit is accurate for wavenumbers well 
+        below the grid scale (k dz << 1).
         
         Parameters:
             delta_x (array_like, optional):
@@ -428,45 +436,43 @@ class CosmoBox(object):
             
             sigma_nl (float, optional):
                 Optionally, add random small-scale incoherent velocities along the 
-                LOS (uncorrelated Gaussian; km/s).
+                LOS (uncorrelated Gaussian; km/s). A negative value acts like 
+                its absolute value.
             
             method (str, optional):
-                Interpolation method to use when performing remapping, using the 
-                `scipy.interpolate.griddata` function. Default: 'linear'.
+                Unused; kept for compatibility. (Previously the interpolation 
+                method for `scipy.interpolate.griddata`.)
+        
+        Returns:
+            delta_s (array_like):
+                Redshift-space density field.
         """
         # Expansion rate (km/s/Mpc)
         Hz = 100.*self.cosmo['h'] * ccl.h_over_h0(self.cosmo, self.scale_factor)
-
-        # Empty redshift-space array
-        delta_s = np.zeros_like(delta_x) - 1. # Default value is -1 (void)
         
-        # Loop over x and y pixels
-        for i in range(delta_x.shape[0]):
-            for j in range(delta_x.shape[1]):
-                
-                # Realisation of uncorrelated non-linear velocities
-                vel_nl = 0.
-                if sigma_nl > 0.:
-                    vel_nl = sigma_nl * np.random.normal(0., 1., self.z.size)
-                    
-                # Redshift-space z coordinate (negative sign as we will map 
-                # from real coord to redshift-space coord)
-                s = self.z - (velocity_z[i,j,:] + vel_nl) / Hz
-                
-                # Apply periodic boundary conditions
-                length_z = np.max(self.z) - np.min(self.z)
-                s = (s - np.min(self.z)) % (length_z) + np.min(self.z)
-                
-                # Use average value of endpoints as fill value
-                fill_value = 0.5 * (delta_x[i,j,0] + delta_x[i,j,-1])
-                
-                # Remap to redshift-space (on regular grid in redshift-space 
-                # with same grid points as in 'z' array)
-                delta_s[i,j,:] = griddata(points=(s,), 
-                                          values=delta_x[i,j,:], 
-                                          xi=(self.z), 
-                                          method=method,
-                                          fill_value=fill_value)
+        # Line-of-sight velocities, plus optional uncorrelated non-linear part
+        # (drawn in the same order as the previous per-sightline loop)
+        vel = np.array(velocity_z, dtype=float)
+        if sigma_nl != 0.:
+            vel = vel + sigma_nl * np.random.normal(0., 1., vel.shape)
+        
+        # Redshift-space position of each cell, in units of the cell size
+        nz = delta_x.shape[2]
+        dz = self.Lz / nz
+        u = np.arange(nz)[None, None, :] + vel / (self.scale_factor * Hz) / dz
+        i0 = np.floor(u).astype(int)
+        frac = u - i0
+        
+        # Deposit the mass with linear weights onto the periodic grid
+        mass = 1. + delta_x
+        ix, iy = np.meshgrid(np.arange(delta_x.shape[0]), 
+                             np.arange(delta_x.shape[1]), indexing='ij')
+        ix = np.broadcast_to(ix[:, :, None], u.shape)
+        iy = np.broadcast_to(iy[:, :, None], u.shape)
+        rho_s = np.zeros(delta_x.shape)
+        np.add.at(rho_s, (ix, iy, i0 % nz), mass * (1. - frac))
+        np.add.at(rho_s, (ix, iy, (i0 + 1) % nz), mass * frac)
+        delta_s = rho_s - 1.
         return delta_s
 
 
