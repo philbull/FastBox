@@ -930,3 +930,102 @@ def test_foreground_cube_matches_numpy_with_gradients(make_box):
               - np.sum(weights * model.construct_cube(amps, minus[0], freq_ref=minus[1]))
               ) / (2 * shift[i])
         np.testing.assert_allclose(derivative[i], fd, rtol=1e-7)
+
+
+def _mesh_setup(make_box, seed=50, n_objects=400):
+    from fastbox.tracers import GalaxyTracer
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(6, 7, 8))
+    rng = np.random.default_rng(seed)
+    size = np.array([box.Lx, box.Ly, box.Lz])
+    # Include positions outside the box, to check the periodic wrap
+    positions = rng.uniform(-0.5, 1.5, size=(n_objects, 3)) * size
+    return box, GalaxyTracer(box, vol_density=1e-3), positions, tuple(size)
+
+
+@pytest.mark.parametrize("method", ["NGP", "cic"])
+@pytest.mark.parametrize("overdensity", [False, True])
+def test_mesh_assignment_matches_numpy(make_box, method, overdensity):
+    box, tracer, positions, size = _mesh_setup(make_box)
+    shape = box.k.shape
+    numpy_assign = tracer._assign_ngp if method == "NGP" else tracer._assign_cic
+    with jax.enable_x64(True):
+        got = jax.jit(fbj.assign_to_mesh, static_argnums=(1, 2, 3, 5))(
+            positions, size, shape, method, None, overdensity)
+    np.testing.assert_allclose(got, numpy_assign(positions, overdensity), rtol=1e-12, atol=1e-12)
+    if not overdensity:
+        np.testing.assert_allclose(np.sum(np.asarray(got)), len(positions), rtol=1e-12)
+
+
+def test_mesh_assignment_gradients(make_box):
+    box, tracer, positions, size = _mesh_setup(make_box)
+    shape = box.k.shape
+    rng = np.random.default_rng(51)
+    grid_weights = rng.normal(size=shape)
+    direction = rng.normal(size=positions.shape)
+    object_weights = rng.uniform(0.5, 1.5, size=len(positions))
+    with jax.enable_x64(True):
+        # CIC: gradient with respect to positions, vs NumPy finite differences
+        _, tangent = jax.jvp(lambda p: jnp.sum(grid_weights * fbj.assign_to_mesh(p, size, shape)),
+                             (positions,), (direction,))
+        # NGP: linear in the object weights, so the gradient is the grid
+        # value at each object's cell
+        weight_grad = jax.grad(lambda w: jnp.sum(grid_weights * fbj.assign_to_mesh(
+            positions, size, shape, "NGP", w)))(object_weights)
+        with pytest.raises(ValueError):
+            fbj.assign_to_mesh(positions, size, shape, "TSC")
+    fd = _directional_fd(lambda p: np.sum(grid_weights * tracer._assign_cic(p)),
+                         positions, direction)
+    np.testing.assert_allclose(tangent, fd, rtol=1e-6)
+    cells = tuple(np.floor((positions[:, i] % size[i]) / (size[i] / shape[i])).astype(int)
+                  for i in range(3))
+    np.testing.assert_allclose(weight_grad, grid_weights[cells], rtol=1e-12)
+
+
+@pytest.mark.parametrize("sigma_nl", [0.0, 150.0])
+def test_particle_rsd_matches_numpy_with_gradients(make_box, sigma_nl):
+    box, tracer, positions, size = _mesh_setup(make_box)
+    box.realise_density()
+    velocity_z = np.fft.ifftn(box.realise_velocity(delta_x=box.delta_x, inplace=False)[2]).real
+    aH = fbj.prepare_rsd(box).aH
+    unit = _seeded(lambda: np.random.normal(0., 1., len(positions)), 9)
+
+    def numpy_rsd(p, s):
+        return _seeded(lambda: tracer.apply_rsd(p, sigma_nl=s), 9)
+
+    weights = np.random.default_rng(52).normal(size=len(positions))
+    with jax.enable_x64(True):
+        got = fbj.apply_rsd(positions, velocity_z, size, aH, unit, sigma_nl)
+        np.testing.assert_allclose(got, numpy_rsd(positions, sigma_nl), rtol=1e-12)
+        d_sigma = jax.grad(lambda s: jnp.sum(
+            weights * fbj.apply_rsd(positions, velocity_z, size, aH, unit, s)[:, 2]))(sigma_nl)
+    fd = (np.sum(weights * numpy_rsd(positions, sigma_nl + 1e-3)[:, 2])
+          - np.sum(weights * numpy_rsd(positions, sigma_nl - 1e-3)[:, 2])) / 2e-3
+    np.testing.assert_allclose(d_sigma, fd, rtol=1e-6)
+
+
+@pytest.mark.parametrize("sigma_nl", [0.0, 200.0])
+def test_rsd_remap_matches_numpy_with_gradients(make_box, sigma_nl):
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(6, 7, 16))
+    np.random.seed(12)
+    delta = box.realise_density()
+    velocity_z = np.fft.ifftn(box.realise_velocity(delta_x=delta, inplace=False)[2]).real
+    aH = fbj.prepare_rsd(box).aH
+    unit = _seeded(lambda: np.random.normal(0., 1., delta.shape), 10)
+
+    def numpy_remap(d, v, s):
+        return _seeded(lambda: box.interpolated_rsd_density(delta_x=d, velocity_z=v, sigma_nl=s), 10)
+
+    rng = np.random.default_rng(53)
+    weights, d_delta, d_velocity = rng.normal(size=(3,) + delta.shape)
+    d_velocity *= 50.0
+    with jax.enable_x64(True):
+        def loss(d, v, s):
+            return jnp.sum(weights * fbj.remap_rsd_density(d, v, box.Lz, aH, unit, s))
+        np.testing.assert_allclose(
+            jax.jit(fbj.remap_rsd_density)(delta, velocity_z, box.Lz, aH, unit, sigma_nl),
+            numpy_remap(delta, velocity_z, sigma_nl), rtol=1e-12, atol=1e-12)
+        _, tangent = jax.jvp(loss, (delta, velocity_z, sigma_nl), (d_delta, d_velocity, 1.0))
+    fd = _directional_fd(
+        lambda t: np.sum(weights * numpy_remap(delta + t * d_delta, velocity_z + t * d_velocity,
+                                               sigma_nl + t)), 0.0, 1.0)
+    np.testing.assert_allclose(tangent, fd, rtol=1e-6)

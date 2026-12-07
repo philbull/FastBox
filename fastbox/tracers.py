@@ -405,7 +405,7 @@ class GalaxyTracer:
             vel_shift_kms += vel_z[i, j, k]
                 
             # 3. Fingers of God (Incoherent thermal velocities)
-            if sigma_nl > 0.0:
+            if sigma_nl != 0.0:
                 vel_shift_kms += sigma_nl * np.random.normal(loc=0.0, scale=1.0, size=N_gals)
 
 

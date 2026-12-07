@@ -110,6 +110,15 @@ merging into `main`.
       for 1:2 pixels). The JAX version uses dtheta_x * dtheta_y. *Fix
       proposed in philbull/FastBox#23; the JAX version already matches
       it.*
+- [ ] **`CosmoBox.interpolated_rsd_density` has no Kaiser boost (NumPy,
+      on `main`).** It moved field values with `griddata` instead of
+      mass, so the compression term that gives the linear Kaiser boost
+      was missing (P_s/P_r ~ 0.9-1.0 where (1 + f mu^2)^2 = 1.1-3.1); it
+      also displaced by -v/H instead of +v/(aH). *Fix proposed in
+      philbull/FastBox#24 (mass-conserving linear deposit; within 1% of
+      Kaiser on large scales). The fix is cherry-picked onto this branch so
+      the JAX version can be tested against it; if #24 changes before it
+      merges, reconcile when merging `main`.*
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -199,6 +208,9 @@ steps below are done.
 | `realise_foreground_amp` | `ForegroundModel.realise_foreground_amp` | Step 6 |
 | `realise_spectral_index` | `ForegroundModel.realise_spectral_index` | Step 6 |
 | `construct_foreground_cube` | `ForegroundModel.construct_cube` | Step 6 |
+| `assign_to_mesh` | `GalaxyTracer._assign_ngp` / `_assign_cic` (the assignment in `generate_mesh`) | Step 7 |
+| `apply_rsd` | `GalaxyTracer.apply_rsd` | Step 7 |
+| `remap_rsd_density` | `CosmoBox.interpolated_rsd_density` (as fixed in #24) | Step 7 |
 | `leading_projector` | (new) leading-eigenvector projector with a subspace gradient | Step 5 |
 
 Work with JAX as they are (tested, no JAX version needed):
@@ -283,10 +295,21 @@ and gradient tests.
       radius is a step function of the scale, so the gradient ignores
       those jumps). `construct_cube` works with 2D JAX maps but not with a
       traced scalar index, so it has a JAX version too.*
-- [ ] 7. **Mesh assignment and particle RSD**: `GalaxyTracer.generate_mesh`
+- [x] 7. **Mesh assignment and particle RSD**: `GalaxyTracer.generate_mesh`
       (CIC is differentiable with respect to positions, NGP is not) and a
       replacement for the `griddata`-based `interpolated_rsd_density` /
       `apply_rsd` (needs a remapping scheme with explicit periodicity).
+      *Done. `assign_to_mesh` (NGP/CIC, optional weights, periodic wrap)
+      matches `_assign_ngp`/`_assign_cic` to 1e-12; CIC position
+      gradients agree with NumPy finite differences to 1e-6. `apply_rsd`
+      matches `GalaxyTracer.apply_rsd` to 1e-12 (gradient with respect to
+      sigma_nl checked). `remap_rsd_density` replaces
+      `interpolated_rsd_density`, which had no linear Kaiser boost (see
+      Decisions); it matches the fixed NumPy version to 1e-12 with
+      gradients with respect to density, velocities and sigma_nl. NumPy:
+      `apply_rsd` and `interpolated_rsd_density` now treat negative
+      `sigma_nl` like its absolute value (the clamp decision). The Poisson
+      catalogue in `generate_mesh` is step 8.*
 - [ ] 8. **Catalogues**: galaxies, halos and point sources. Poisson
       sampling has no pathwise gradient and returns variable-length
       arrays, so for inference use the expected-count field or a Poisson

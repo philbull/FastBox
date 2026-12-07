@@ -57,6 +57,9 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `realise_foreground_amp` | `ForegroundModel.realise_foreground_amp` (from given unit normal draws) |
 | `realise_spectral_index` | `ForegroundModel.realise_spectral_index` (from given unit normal draws) |
 | `construct_foreground_cube` | `ForegroundModel.construct_cube` (also with a traced scalar spectral index) |
+| `assign_to_mesh` | NGP/CIC assignment in `GalaxyTracer.generate_mesh` (for given positions) |
+| `apply_rsd` | `GalaxyTracer.apply_rsd` (for a given velocity field) |
+| `remap_rsd_density` | `CosmoBox.interpolated_rsd_density` (mass-conserving version) |
 | `leading_projector` | projector onto the leading eigenvectors, used by the PCA filters |
 
 Power spectrum shells are fixed, so there are no gradients with respect to

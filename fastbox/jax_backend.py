@@ -519,6 +519,109 @@ def construct_foreground_cube(amps, spectral_idx, frequency, freq_ref=130.0):
     return jnp.asarray(amps)[..., None] * ratio**jnp.asarray(spectral_idx)[..., None]
 
 
+def _cell_index(coordinate, length, n):
+    """Index of the cell containing each coordinate on a periodic axis."""
+    index = jnp.floor(jnp.mod(coordinate, length) / (length / n)).astype(int)
+    return jnp.clip(index, 0, n - 1)
+
+
+def assign_to_mesh(positions, box_size, shape, method="CIC", weights=None,
+                   overdensity=False):
+    """JAX version of the mass assignment in ``GalaxyTracer.generate_mesh``
+    (``_assign_ngp`` / ``_assign_cic``), for given positions.
+
+    ``positions`` has shape (N, 3) in Mpc, wrapped periodically into
+    ``box_size`` (Lx, Ly, Lz); ``shape`` is the static grid shape
+    (Nx, Ny, Nz). ``weights`` optionally weights each object (default 1).
+    CIC is differentiable with respect to positions and weights; NGP only
+    with respect to weights (its cell index is piecewise constant).
+    With ``overdensity=True`` returns counts / mean - 1.
+    """
+    method = method.upper()
+    if method not in ("NGP", "CIC"):
+        raise ValueError(f"Mass assignment method '{method}' not recognised. Use 'NGP' or 'CIC'.")
+    pos = jnp.asarray(positions)
+    mass = jnp.ones(pos.shape[0]) if weights is None else jnp.asarray(weights)
+    n_cells = int(np.prod(shape))
+    strides = (shape[1] * shape[2], shape[2], 1)
+
+    if method == "NGP":
+        flat = sum(_cell_index(pos[:, i], box_size[i], shape[i]) * strides[i]
+                   for i in range(3))
+        grid = segment_sum(mass, flat, num_segments=n_cells)
+    else:
+        lower, upper, fractions = [], [], []
+        for i in range(3):
+            u = jnp.mod(pos[:, i] / (box_size[i] / shape[i]) - 0.5, shape[i])
+            i0 = jnp.floor(u)
+            fractions.append(u - i0)
+            lower.append(i0.astype(int) % shape[i])
+            upper.append((i0.astype(int) + 1) % shape[i])
+        grid = jnp.zeros(n_cells)
+        for corner in np.ndindex(2, 2, 2):
+            flat = sum((upper[i] if c else lower[i]) * strides[i]
+                       for i, c in enumerate(corner))
+            weight = mass
+            for i, c in enumerate(corner):
+                weight = weight * (fractions[i] if c else 1.0 - fractions[i])
+            grid = grid + segment_sum(weight, flat, num_segments=n_cells)
+
+    grid = grid.reshape(shape)
+    return grid / jnp.mean(grid) - 1.0 if overdensity else grid
+
+
+def apply_rsd(positions, velocity_z, box_size, aH, white_noise=None, sigma_nl=0.0):
+    """JAX version of ``GalaxyTracer.apply_rsd`` for a given velocity field.
+
+    Moves each object along z by (v_z + sigma_nl * white_noise) / (a H),
+    periodically in ``box_size[2]``, where v_z (km/s) is the real-space
+    line-of-sight velocity on the grid (e.g. ``jnp.fft.ifftn(v_z).real``
+    from ``realise_velocity``), read at the object's cell as in NumPy, and
+    ``aH`` is in km/s/Mpc (``prepare_rsd(box).aH``). ``white_noise`` holds
+    one unit normal draw per object. Differentiable with respect to the
+    velocity field, aH, sigma_nl and the positions (the velocity lookup
+    itself is piecewise constant in position).
+    """
+    pos = jnp.asarray(positions)
+    velocity_z = jnp.asarray(velocity_z)
+    index = tuple(_cell_index(pos[:, i], box_size[i], velocity_z.shape[i]) for i in range(3))
+    velocity = velocity_z[index]
+    if white_noise is not None:
+        velocity = velocity + sigma_nl * jnp.asarray(white_noise)
+    return pos.at[:, 2].set(jnp.mod(pos[:, 2] + velocity / aH, box_size[2]))
+
+
+def remap_rsd_density(delta_x, velocity_z, Lz, aH, white_noise=None, sigma_nl=0.0):
+    """JAX version of ``CosmoBox.interpolated_rsd_density`` (mass-conserving
+    version, philbull/FastBox#24).
+
+    Moves each cell's mass 1 + delta along z by
+    (v_z + sigma_nl * white_noise) / (a H), periodically, and deposits it
+    with linear weights. ``velocity_z`` is the real-space line-of-sight
+    velocity (km/s), ``Lz`` the box length along z (Mpc), ``aH`` in
+    km/s/Mpc (``prepare_rsd(box).aH``), ``white_noise`` unit normal draws on
+    the grid. Differentiable with respect to the density, velocities, aH
+    and sigma_nl; the gradient with respect to a velocity jumps when a
+    displaced cell crosses a cell boundary.
+    """
+    delta = jnp.asarray(delta_x)
+    velocity = jnp.asarray(velocity_z)
+    if white_noise is not None:
+        velocity = velocity + sigma_nl * jnp.asarray(white_noise)
+    nx, ny, nz = delta.shape
+    u = jnp.arange(nz) + velocity / aH / (Lz / nz)
+    i0 = jnp.floor(u)
+    fraction = u - i0
+    i0 = i0.astype(int)
+    sightline = (np.arange(nx * ny) * nz).reshape(nx, ny, 1)
+    mass = 1.0 + delta
+    rho = (segment_sum((mass * (1.0 - fraction)).ravel(), (sightline + i0 % nz).ravel(),
+                       num_segments=nx * ny * nz)
+           + segment_sum((mass * fraction).ravel(), (sightline + (i0 + 1) % nz).ravel(),
+                         num_segments=nx * ny * nz))
+    return rho.reshape(delta.shape) - 1.0
+
+
 def lognormal(field):
     """JAX version of ``CosmoBox.lognormal``: exp(field), normalised to unit
     mean over the box, minus 1."""
