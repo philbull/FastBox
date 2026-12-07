@@ -176,3 +176,25 @@ def test_box_builtin_tests():
     assert np.isclose(s1, s2)
 
 
+
+
+def test_tophat_window_limit(make_box):
+    """The top-hat window is 1 at k = 0 and matches its closed form elsewhere."""
+    box = make_box(nsamp=8)
+    small = np.array([0.0, 1e-4, 9.9e-4]) / 10.
+    np.testing.assert_allclose(box.window1(small, 10.),
+                               1. - (small*10.)**2 / 10. + (small*10.)**4 / 280.,
+                               rtol=1e-14)
+    k = np.array([1.01e-4, 0.01, 0.3])
+    x = k * 10.
+    exact = 3. * (np.sin(x) - x*np.cos(x)) / x**3
+    np.testing.assert_allclose(box.window1(k, 10.), exact, rtol=1e-9)
+    np.testing.assert_allclose(box.window(k, 10.), exact**2, rtol=1e-9)
+
+
+def test_smooth_field_keeps_mean(make_box):
+    """Smoothing keeps the k = 0 mode, so the mean of a field survives."""
+    box = make_box(box_scale=500., nsamp=16)
+    field = np.random.default_rng(3).normal(size=box.k.shape) + 3.
+    smoothed = box.smooth_field(np.fft.fftn(field), 20.).real
+    np.testing.assert_allclose(smoothed.mean(), field.mean(), rtol=1e-12)

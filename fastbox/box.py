@@ -704,9 +704,7 @@ class CosmoBox(object):
             W (array_like):
                 Window function squared.
         """
-        x = k*R
-        f = (3. / x**3.) * ( np.sin(x) - x*np.cos(x) )
-        return f**2.
+        return self.window1(k, R)**2.
     
     def window1(self, k, R):
         """
@@ -722,11 +720,15 @@ class CosmoBox(object):
         
         Returns:
             W (array_like):
-                Window function.
+                Window function. Equal to 1 at k = 0.
         """
-        x = k*R
-        f = (3. / x**3.) * ( np.sin(x) - x*np.cos(x) )
-        return f
+        x = np.asarray(k*R)
+        # The closed form is 0/0 at x = 0 and loses precision to cancellation
+        # near it, so use the series 1 - x^2/10 there.
+        small = np.abs(x) < 1e-3
+        safe_x = np.where(small, 1., x)
+        exact = (3. / safe_x**3.) * ( np.sin(safe_x) - safe_x*np.cos(safe_x) )
+        return np.where(small, 1. - x**2/10., exact)
     
     def smooth_field(self, field_k, R):
         """
