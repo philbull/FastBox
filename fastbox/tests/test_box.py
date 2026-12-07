@@ -176,3 +176,22 @@ def test_box_builtin_tests():
     assert np.isclose(s1, s2)
 
 
+
+
+@pytest.mark.parametrize("box_scale", [(500., 500., 300.), (500., 1000., 300.)])
+def test_radiometer_noise_uses_pixel_solid_angle(make_box, box_scale):
+    """The noise rms follows the radiometer equation with the time per pixel
+    set by its full solid angle, dtheta_x * dtheta_y (non-square pixels too)."""
+    from fastbox.noise import NoiseModel
+    box = make_box(box_scale=box_scale, nsamp=(25, 25, 10))
+    Tinst, tp, fov, Ndish = 20., 1000., 1., 64
+    np.random.seed(0)
+    noise = NoiseModel(box).realise_radiometer_noise(Tinst, tp, fov, Ndish)
+    np.random.seed(0)
+    unit = np.random.normal(0., 1., box.k.shape)
+    freqs = box.freq_array()
+    ang_x, ang_y = box.pixel_array()
+    t_pix = tp * 3600. * (ang_x[1] - ang_x[0]) * (ang_y[1] - ang_y[0]) / fov
+    Tsys = Tinst * 1e3 + 60e3 * (freqs / 300.)**(-2.5)
+    sigma = Tsys / np.sqrt(Ndish * t_pix * abs(freqs[1] - freqs[0]) * 1e6)
+    np.testing.assert_allclose(noise, unit * sigma, rtol=1e-12)

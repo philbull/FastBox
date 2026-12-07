@@ -1,5 +1,5 @@
 """
-Add foreground emission to datacubes.
+Instrumental noise for datacubes.
 """
 import numpy as np
 import pyccl as ccl
@@ -59,8 +59,9 @@ class NoiseModel(object):
         
         # Calculate time per angular resolution element (i.e. per pixel)
         ang_x, ang_y = self.box.pixel_array(redshift=redshift)
-        dtheta = ang_x[1] - ang_x[0] # pixel angular size, degrees
-        t_res = tp * dtheta**2. / fov # fov also in deg^2
+        dtheta_x = ang_x[1] - ang_x[0] # pixel angular size, degrees
+        dtheta_y = ang_y[1] - ang_y[0]
+        t_res = tp * dtheta_x * dtheta_y / fov # fov also in deg^2
         
         # Get Tsys as a function of frequency
         Tsky = 60e3 * (freqs / 300.)**(-2.5) # mK
