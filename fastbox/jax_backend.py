@@ -29,6 +29,15 @@ class PowerBins(NamedTuple):
     counts: np.ndarray
 
 
+class FourierInputs(NamedTuple):
+    k: np.ndarray
+    k_vector: tuple
+    velocity_kernel: tuple
+    growth_rate: float
+    aH: float
+    h: float
+
+
 class PredictionInputs(NamedTuple):
     k: np.ndarray
     k_parallel_squared: np.ndarray
@@ -54,6 +63,31 @@ def prepare_rsd(box, redshift=None):
         ccl.growth_rate(box.cosmo, a),
         a * H,
     )
+
+
+def prepare_fourier(box, redshift=None):
+    """Prepare the Fourier grid and background for the velocity, potential,
+    smoothing and transfer-function kernels.
+
+    ``redshift`` defaults to ``box.redshift``, as in
+    ``CosmoBox.realise_velocity``. ``velocity_kernel`` holds i k_j / k^2 for
+    each axis, zero at k = 0 and, on even-length axes, on the Nyquist plane
+    (where ``realise_velocity`` sets the mode to zero to keep the field real).
+    """
+    a = box.scale_factor if redshift is None else 1.0 / (1.0 + redshift)
+    H = 100.0 * box.cosmo["h"] * ccl.h_over_h0(box.cosmo, a)
+    k_vector = tuple(2.0 * np.pi * K / L for K, L in
+                     ((box.Kx, box.Lx), (box.Ky, box.Ly), (box.Kz, box.Lz)))
+    k_squared = box.k**2
+    safe_k_squared = np.where(k_squared > 0.0, k_squared, 1.0)
+    kernels = []
+    for K, N, k_j in zip((box.Kx, box.Ky, box.Kz), (box.Nx, box.Ny, box.Nz), k_vector):
+        kernel = np.where(k_squared > 0.0, 1j * k_j / safe_k_squared, 0.0)
+        if N % 2 == 0:
+            kernel = np.where(K == K.min(), 0.0, kernel)
+        kernels.append(kernel)
+    return FourierInputs(box.k, k_vector, tuple(kernels),
+                         ccl.growth_rate(box.cosmo, a), a * H, box.cosmo["h"])
 
 
 def _power_bins(box, k):
@@ -141,6 +175,70 @@ def linear_rsd_density(field, rsd, bias=1.0, sigma_v=0.0, fog_model="lorentzian"
         raise ValueError("fog_model must be 'lorentzian', 'gaussian' or 'none'")
     transfer = (bias + rsd.growth_rate * mu_squared) * damping
     return jnp.fft.ifftn(jnp.fft.fftn(field) * transfer).real
+
+
+def realise_velocity(field, inputs):
+    """JAX version of ``CosmoBox.realise_velocity`` for a real-space field.
+
+    Returns the Fourier-space velocity components (v_x, v_y, v_z) in km/s,
+    v(k) = i a H f delta(k) k / k^2, without the DFT prefactor:
+    ``jnp.fft.ifftn(v_j).real`` gives the real-space component. ``inputs``
+    comes from ``prepare_fourier``; its ``growth_rate`` and ``aH`` can be
+    replaced by values from a differentiable cosmology.
+    """
+    delta_k = jnp.fft.fftn(field)
+    factor = inputs.growth_rate * inputs.aH
+    return tuple(factor * delta_k * kernel for kernel in inputs.velocity_kernel)
+
+
+def realise_potential(field, inputs):
+    """JAX version of ``CosmoBox.realise_potential``: delta(k) / k^2, zero at
+    k = 0, in Fourier space.
+
+    Like the NumPy method, this does not apply the Poisson prefactor
+    (3/2 Omega_m H0^2 / a) that its docstring describes.
+    """
+    k_squared = jnp.asarray(inputs.k)**2
+    nonzero = k_squared > 0.0
+    delta_k = jnp.fft.fftn(field)
+    return jnp.where(nonzero, delta_k / jnp.where(nonzero, k_squared, 1.0), 0.0)
+
+
+def _tophat_window(x):
+    """Fourier transform of a top-hat, 3 (sin x - x cos x) / x^3, with its
+    limit 1 - x^2/10 near x = 0 (so W(0) = 1 and the gradient is finite)."""
+    small = jnp.abs(x) < 1e-3
+    safe_x = jnp.where(small, 1.0, x)
+    exact = 3.0 * (jnp.sin(safe_x) - safe_x * jnp.cos(safe_x)) / safe_x**3
+    return jnp.where(small, 1.0 - x**2 / 10.0, exact)
+
+
+def smooth_field(field_k, inputs, R):
+    """JAX version of ``CosmoBox.smooth_field``: smooth a Fourier-space field
+    with a top-hat of radius ``R`` in Mpc/h and return the inverse FFT
+    (complex, as in NumPy).
+
+    Unlike the NumPy method, which sets the k = 0 mode to zero (the window is
+    0/0 there), this keeps it (W(0) = 1), so the mean of the field is
+    preserved. The two agree for zero-mean fields such as density contrasts.
+    """
+    window = _tophat_window(jnp.asarray(inputs.k) * (R / inputs.h))
+    return jnp.fft.ifftn(jnp.asarray(field_k) * window)
+
+
+def apply_transfer_fn(field_k, inputs, transfer_fn):
+    """JAX version of ``CosmoBox.apply_transfer_fn``: multiply a Fourier-space
+    field by ``transfer_fn(k_perp, k_par)`` and return the inverse FFT
+    (complex, as in NumPy).
+
+    Non-finite values of the product are set to zero, as in NumPy, but for
+    finite gradients ``transfer_fn`` should itself be finite everywhere
+    (use a safe denominator at k = 0).
+    """
+    kx, ky, kz = inputs.k_vector
+    k_perp = jnp.sqrt(jnp.asarray(kx)**2 + jnp.asarray(ky)**2)
+    product = jnp.asarray(field_k) * transfer_fn(k_perp, jnp.asarray(kz))
+    return jnp.fft.ifftn(jnp.nan_to_num(product))
 
 
 def lognormal(field):

@@ -13,8 +13,9 @@ Python 3.12 or later. The rest of FastBox works without JAX.
    `CosmoBox.matter_power_grid` for P(k) on the FFT grid,
    `prepare_rsd` for the line-of-sight geometry, growth rate and aH,
    `CosmoBox.pixel_array` for the beam, `prepare_power_bins` for the
-   power spectrum shells, and `prepare_prediction` for the gridded
-   power spectrum predictions. These call pyCCL, which is not differentiable.
+   power spectrum shells, `prepare_prediction` for the gridded power
+   spectrum predictions, and `prepare_fourier` for the velocity,
+   potential, smoothing and transfer-function kernels. These call pyCCL, which is not differentiable.
 2. **Pass them to the kernels** inside the function you differentiate. The
    kernels only take arrays and numbers, so a differentiable cosmology code
    could supply P(k), the growth rate and aH instead of pyCCL.
@@ -35,6 +36,10 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 |---|---|
 | `gaussian_density` | `CosmoBox.realise_density` (same statistics; different random draws, so no seed reproduces a NumPy realisation) |
 | `linear_rsd_density` | `CosmoBox.linear_rsd_density` |
+| `realise_velocity` | `CosmoBox.realise_velocity` |
+| `realise_potential` | `CosmoBox.realise_potential` (returns delta(k)/k^2, as NumPy does) |
+| `smooth_field` | `CosmoBox.smooth_field` (keeps the k = 0 mode; NumPy drops it) |
+| `apply_transfer_fn` | `CosmoBox.apply_transfer_fn` |
 | `lognormal` | `CosmoBox.lognormal` |
 | `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) |
 | `convolve_gaussian_beam` | `GaussianBeamModel.convolve_fft` |

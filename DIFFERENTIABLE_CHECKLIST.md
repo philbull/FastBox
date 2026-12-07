@@ -88,6 +88,18 @@ merging into `main`.
       `main` in philbull/FastBox#20 (counts each conjugate pair once),
       waiting for Phil. Once merged, merge `main` here and port it to the
       JAX estimator.*
+- [ ] **`CosmoBox.realise_potential` does not apply its prefactor (NumPy,
+      on `main`).** It computes `fac = 3/2 Omega_m H0^2 D(a)/a` and then
+      returns `delta_k / k**2` without it, so `box.phi_k` (set for every box
+      with `realise_now=True`) is delta/k^2, not the potential. The docstring
+      formula is also doubtful: delta is already at the box redshift, so
+      the extra D(a) double-counts growth, and Poisson's equation gives
+      Phi = -3/2 Omega_m H0^2 delta / (a k^2) (note the sign). The JAX
+      version mirrors the current output. Fix, or document as delta/k^2?
+- [ ] **`CosmoBox.smooth_field` drops the mean (NumPy, on `main`).** The
+      top-hat window is 0/0 at k = 0 and `nan_to_num` sets it to 0, but
+      W(0) = 1. Only matters for fields with non-zero mean. The JAX version
+      uses W(0) = 1. Fix `window1` at x = 0?
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -163,6 +175,10 @@ steps below are done.
 | `predict_cross_spectrum` | `Power.predict_cross_spectrum` | Step 1 |
 | `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum`, `rsd=True` part (P(k) passed in) | Step 1 |
 | `lognormal` | `CosmoBox.lognormal` | Step 2 |
+| `realise_velocity` | `CosmoBox.realise_velocity` | Step 3 |
+| `realise_potential` | `CosmoBox.realise_potential` (delta(k)/k^2, as NumPy) | Step 3 |
+| `smooth_field` | `CosmoBox.smooth_field` (keeps the k = 0 mode) | Step 3 |
+| `apply_transfer_fn` | `CosmoBox.apply_transfer_fn` | Step 3 |
 | `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) | Step 2 |
 
 Work with JAX as they are (tested, no JAX version needed): the
@@ -171,7 +187,8 @@ Work with JAX as they are (tested, no JAX version needed): the
 and `TracerModel.linear_bias` and `signal_amplitude` (Step 2).
 
 Setup helpers, which call pyCCL and run outside JAX transformations:
-`prepare_rsd`, `prepare_power_bins`, `prepare_prediction`, plus
+`prepare_rsd`, `prepare_power_bins`, `prepare_prediction`,
+`prepare_fourier`, plus
 `CosmoBox.matter_power_grid` (NumPy, from Phil's patch).
 
 ## Porting the NumPy-only parts (agreed 2026-12-07)
@@ -199,9 +216,16 @@ and gradient tests.
       to 1e-8). The tracer formulas already worked with JAX except
       `TracerModel.linear_bias` with respect to redshift (`np.sqrt`, now
       `**0.5`); a test covers them.*
-- [ ] 3. **Velocity and potential fields, smoothing**
+- [x] 3. **Velocity and potential fields, smoothing**
       (`realise_velocity`, `realise_potential`, `smooth_field`,
-      `apply_transfer_fn`).
+      `apply_transfer_fn`). *Done, with `prepare_fourier`: parity to 1e-12
+      on odd and even grids (Nyquist handling as in NumPy) and at a second
+      redshift; gradients through growth rate and aH (exact), the smoothing
+      radius and a transfer-function parameter (agree with NumPy finite
+      differences to ~1e-9). Top-hat window uses its series near x = 0.
+      Not ported: `sigmaR`/`sigma8` (diagnostics on a binned spectrum with
+      NaN filtering) and the `window`/`window1` helpers (internal). Two
+      NumPy issues found; see Decisions.*
 - [ ] 4. **Noise**: `NoiseModel.realise_radiometer_noise` and
       `meerklass.hitmap_thermal_noise`.
 - [ ] 5. **Filters**: `mean_spectrum_filter`, `angular_bandpass_filter`,

@@ -504,3 +504,113 @@ def test_tracer_formulas_work_with_jax(make_box):
             step = 1e-6 * x
             fd = (f(x + step) - f(x - step)) / (2 * step)
             np.testing.assert_allclose(jax.grad(f)(x), fd, rtol=1e-8, err_msg=name)
+
+
+@pytest.mark.parametrize("nsamp", [(9, 11, 13), (8, 10, 12)])
+@pytest.mark.parametrize("redshift", [None, 1.3])
+def test_velocity_and_potential_match_numpy(make_box, nsamp, redshift):
+    box = make_box(box_scale=(305., 470., 640.), nsamp=nsamp)
+    field = np.random.default_rng(12).normal(size=box.k.shape)
+    inputs = fbj.prepare_fourier(box, redshift=redshift)
+    with jax.enable_x64(True):
+        velocity = fbj.realise_velocity(field, inputs)
+        potential = fbj.realise_potential(field, inputs)
+    expected = box.realise_velocity(delta_x=field, redshift=redshift, inplace=False)
+    for got, exp in zip(velocity, expected):
+        np.testing.assert_allclose(got, exp, rtol=1e-12, atol=1e-10)
+        # Real in configuration space (Nyquist modes handled as in NumPy)
+        assert np.max(np.abs(np.fft.ifftn(got).imag)) < 1e-10 * np.max(np.abs(got))
+    np.testing.assert_allclose(
+        potential, box.realise_potential(delta_x=field, inplace=False),
+        rtol=1e-12, atol=1e-14)
+
+
+def test_velocity_gradients_through_background(make_box):
+    # The velocity is proportional to f aH, so the derivative of a linear
+    # functional with respect to either is the functional over that value.
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field = np.random.default_rng(13).normal(size=box.k.shape)
+    weights = np.random.default_rng(14).normal(size=(3, *box.k.shape))
+    inputs = fbj.prepare_fourier(box)
+
+    def loss(growth_rate, aH):
+        components = fbj.realise_velocity(
+            field, inputs._replace(growth_rate=growth_rate, aH=aH))
+        return sum(jnp.sum(w * jnp.fft.ifftn(v).real)
+                   for w, v in zip(weights, components))
+
+    with jax.enable_x64(True):
+        point = (float(inputs.growth_rate), float(inputs.aH))
+        value = loss(*point)
+        d_f, d_aH = jax.grad(loss, argnums=(0, 1))(*point)
+        np.testing.assert_allclose(d_f, value / point[0], rtol=1e-12)
+        np.testing.assert_allclose(d_aH, value / point[1], rtol=1e-12)
+
+
+def test_smooth_field_matches_numpy_and_keeps_mean(make_box):
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field = np.random.default_rng(15).normal(size=box.k.shape)
+    field -= field.mean()
+    field_k = np.fft.fftn(field)
+    inputs = fbj.prepare_fourier(box)
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(fbj.smooth_field(field_k, inputs, 20.0),
+                                   box.smooth_field(field_k, 20.0),
+                                   rtol=1e-12, atol=1e-14)
+        # A constant offset survives smoothing (W(0) = 1); NumPy drops it
+        shifted = fbj.smooth_field(np.fft.fftn(field + 3.0), inputs, 20.0)
+        np.testing.assert_allclose(np.mean(shifted.real), 3.0, rtol=1e-12)
+        weights = np.random.default_rng(16).normal(size=box.k.shape)
+
+        def loss(R):
+            return jnp.sum(weights * fbj.smooth_field(field_k, inputs, R).real)
+
+        derivative = jax.grad(loss)(20.0)
+    step = 1e-4
+    fd = (np.sum(weights * box.smooth_field(field_k, 20.0 + step).real)
+          - np.sum(weights * box.smooth_field(field_k, 20.0 - step).real)) / (2 * step)
+    np.testing.assert_allclose(derivative, fd, rtol=1e-7)
+
+
+def test_tophat_window_limit_and_gradient():
+    with jax.enable_x64(True):
+        # Below the switch to the series, the closed form loses precision
+        # to cancellation, so compare with the series to next order there.
+        small = np.array([0.0, 1e-4, 5e-4, 9.9e-4])
+        np.testing.assert_allclose(fbj._tophat_window(small),
+                                   1.0 - small**2 / 10.0 + small**4 / 280.0,
+                                   rtol=1e-14)
+        large = np.array([1.01e-3, 2e-3, 0.5, 3.0])
+        np.testing.assert_allclose(
+            fbj._tophat_window(large),
+            3.0 * (np.sin(large) - large * np.cos(large)) / large**3, rtol=1e-9)
+        x = jnp.array([0.0, 5e-4, 2e-3, 0.5, 3.0])
+        slope = jax.vmap(jax.grad(fbj._tophat_window))(x)
+        assert np.all(np.isfinite(slope)) and slope[0] == 0.0
+
+
+def test_apply_transfer_fn_matches_numpy_with_gradient(make_box):
+    box = make_box(box_scale=(305., 470., 640.), nsamp=(9, 10, 11))
+    field_k = np.fft.fftn(np.random.default_rng(17).normal(size=box.k.shape))
+    inputs = fbj.prepare_fourier(box)
+    weights = np.random.default_rng(18).normal(size=box.k.shape)
+
+    def transfer(scale):
+        # Anisotropic Gaussian, finite everywhere (works for NumPy and JAX)
+        return lambda k_perp, k_par: jnp.exp(-(k_perp * scale)**2 - 0.5 * (k_par * scale)**2)
+
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(
+            fbj.apply_transfer_fn(field_k, inputs, transfer(15.0)),
+            box.apply_transfer_fn(field_k, transfer(15.0)), rtol=1e-12, atol=1e-14)
+
+        def loss(scale):
+            return jnp.sum(weights * fbj.apply_transfer_fn(field_k, inputs,
+                                                           transfer(scale)).real)
+
+        derivative = jax.grad(loss)(15.0)
+        step = 1e-5
+        fd = (np.sum(weights * np.asarray(box.apply_transfer_fn(field_k, transfer(15.0 + step))).real)
+              - np.sum(weights * np.asarray(box.apply_transfer_fn(field_k, transfer(15.0 - step))).real)
+              ) / (2 * step)
+    np.testing.assert_allclose(derivative, fd, rtol=1e-7)
