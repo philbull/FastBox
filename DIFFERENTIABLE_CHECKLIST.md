@@ -24,6 +24,22 @@ merging into `main`.
       work with JAX arrays directly (e.g. an `xp` array-namespace switch).
       That is more invasive but leaves one code path.
       *Open: ask Phil for his preference.*
+      Cost of switching later (estimated 2026-12-07). Either way the parity
+      tests already written are what verifies the switch:
+      - *NumPy methods call the JAX functions* (e.g. `box.linear_rsd_density`
+        becomes `prepare_rsd` + `fbj.linear_rsd_density` + `np.asarray`):
+        small, mostly mechanical, about one step's work for what is ported.
+        But JAX becomes a required dependency (Python 3.12+, dropping
+        3.10/3.11), double precision has to be switched on around each call,
+        and `realise_density` must keep its NumPy draws or every seeded
+        realisation (and the paper figures) changes.
+      - *One implementation that runs on NumPy or JAX* (choose `numpy` or
+        `jax.numpy` per call): keeps JAX optional, but rewrites each ported
+        method. The NumPy code has ~40 in-place array writes, Python loops
+        over shells in `power.py`, ~30 pyCCL calls inside methods, the
+        global `np.random` state, `print` calls and `inplace=` storage on
+        `self`, all of which need restructuring. Roughly two to three times
+        the work of the first option, with more risk to the NumPy path.
 - [ ] **What is the first target?** The patch targets field-level
       inference: a fixed realisation goes through density, RSD, beam and
       power. If the near-term use is gradients of *predicted* spectra for
