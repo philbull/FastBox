@@ -38,6 +38,12 @@ class FourierInputs(NamedTuple):
     h: float
 
 
+class NoiseInputs(NamedTuple):
+    frequency: np.ndarray
+    channel_width: float
+    pixel_solid_angle: float
+
+
 class PredictionInputs(NamedTuple):
     k: np.ndarray
     k_parallel_squared: np.ndarray
@@ -88,6 +94,20 @@ def prepare_fourier(box, redshift=None):
         kernels.append(kernel)
     return FourierInputs(box.k, k_vector, tuple(kernels),
                          ccl.growth_rate(box.cosmo, a), a * H, box.cosmo["h"])
+
+
+def prepare_noise(box, redshift=None):
+    """Prepare the frequencies (MHz), channel width (MHz) and pixel solid
+    angle (deg^2) for ``realise_radiometer_noise``.
+
+    The solid angle is dtheta_x * dtheta_y, as in philbull/FastBox#23; on
+    ``main``, ``NoiseModel`` uses dtheta_x**2, which differs for
+    non-square pixels.
+    """
+    frequency = box.freq_array(redshift=redshift)
+    ang_x, ang_y = box.pixel_array(redshift=redshift)
+    return NoiseInputs(frequency, abs(frequency[1] - frequency[0]),
+                       (ang_x[1] - ang_x[0]) * (ang_y[1] - ang_y[0]))
 
 
 def _power_bins(box, k):
@@ -239,6 +259,41 @@ def apply_transfer_fn(field_k, inputs, transfer_fn):
     k_perp = jnp.sqrt(jnp.asarray(kx)**2 + jnp.asarray(ky)**2)
     product = jnp.asarray(field_k) * transfer_fn(k_perp, jnp.asarray(kz))
     return jnp.fft.ifftn(jnp.nan_to_num(product))
+
+
+def realise_radiometer_noise(white_noise, inputs, Tinst, tp, fov, Ndish):
+    """JAX version of ``NoiseModel.realise_radiometer_noise``, in mK.
+
+    ``white_noise`` holds unit normal draws on the box grid; ``inputs``
+    comes from ``prepare_noise``. ``Tinst`` in K, ``tp`` (time per
+    pointing) in hours, ``fov`` in deg^2, ``Ndish`` dishes. The sky
+    temperature is 60 K (nu / 300 MHz)^-2.5, as in NumPy.
+    """
+    frequency = jnp.asarray(inputs.frequency)
+    t_pixel = tp * 3600.0 * inputs.pixel_solid_angle / fov
+    T_sys = Tinst * 1e3 + 60e3 * (frequency / 300.0)**(-2.5)
+    sigma = T_sys / jnp.sqrt(Ndish * t_pixel * inputs.channel_width * 1e6)
+    return jnp.asarray(white_noise) * sigma
+
+
+def hitmap_thermal_noise(white_noise, hits, mask, frequency, t_sample_s=2.0):
+    """JAX version of ``meerklass.hitmap_thermal_noise``, in mK.
+
+    ``white_noise`` holds unit normal draws with the shape of ``hits``; for
+    the same numbers as the NumPy function with ``seed``, use
+    ``numpy.random.default_rng(seed).standard_normal(hits.shape)``. Voxels
+    with no hits or outside ``mask`` are zero.
+    """
+    hits = jnp.asarray(hits, dtype=float)
+    frequency = jnp.asarray(frequency)
+    valid = (hits > 0.0) & jnp.asarray(mask, dtype=bool)[..., None]
+    delta_nu_hz = jnp.abs(jnp.mean(jnp.diff(frequency))) * 1e6
+    nu_ghz = frequency / 1000.0
+    T_sys_K = (7.5 + 10.0 * (nu_ghz - 0.75)**2 + 3.0 + 2.725
+               + 25.0 * (408.0 / frequency)**2.75)
+    t_p_s = jnp.where(valid, hits * t_sample_s, 1.0)
+    sigma_mK = 1e3 * T_sys_K / jnp.sqrt(2.0 * delta_nu_hz * t_p_s)
+    return jnp.where(valid, jnp.asarray(white_noise) * sigma_mK, 0.0)
 
 
 def lognormal(field):

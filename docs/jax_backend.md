@@ -48,6 +48,8 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `predict_galaxy_power_spectrum` | `Power.predict_galaxy_power_spectrum` |
 | `predict_cross_spectrum` | `Power.predict_cross_spectrum` |
 | `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum` (the `rsd=True` part; pass P(k) in) |
+| `realise_radiometer_noise` | `NoiseModel.realise_radiometer_noise` (from given unit normal draws; pixel solid angle dtheta_x dtheta_y) |
+| `hitmap_thermal_noise` | `meerklass.hitmap_thermal_noise` (from given unit normal draws) |
 
 Power spectrum shells are fixed, so there are no gradients with respect to
 the bin edges or the box geometry.

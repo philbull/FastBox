@@ -104,6 +104,12 @@ merging into `main`.
       W(0) = 1. Only matters for fields with non-zero mean. The JAX version
       uses W(0) = 1. *Fix proposed in philbull/FastBox#21 (series near
       x = 0); the JAX version already matches it.*
+- [ ] **`NoiseModel` uses dtheta_x**2 as the pixel solid angle (NumPy,
+      on `main`).** For non-square pixels the time per pixel is wrong, so
+      the noise rms is off by sqrt(dtheta_y/dtheta_x) (sqrt(2) too high
+      for 1:2 pixels). The JAX version uses dtheta_x * dtheta_y. *Fix
+      proposed in philbull/FastBox#23; the JAX version already matches
+      it.*
 - [ ] **Land the two refactors separately?** `CosmoBox.matter_power_grid`
       and `Power._power_bin_edges` don't need JAX and leave existing results
       unchanged (the 40 existing tests pass). They could go to `main` on
@@ -184,6 +190,8 @@ steps below are done.
 | `smooth_field` | `CosmoBox.smooth_field` (keeps the k = 0 mode) | Step 3 |
 | `apply_transfer_fn` | `CosmoBox.apply_transfer_fn` | Step 3 |
 | `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) | Step 2 |
+| `realise_radiometer_noise` | `NoiseModel.realise_radiometer_noise` (pixel solid angle dtheta_x dtheta_y, as in #23) | Step 4 |
+| `hitmap_thermal_noise` | `meerklass.hitmap_thermal_noise` | Step 4 |
 
 Work with JAX as they are (tested, no JAX version needed): the
 `HITracer` formulas `bias_HI`, `Omega_HI` and `signal_amplitude`
@@ -192,7 +200,7 @@ and `TracerModel.linear_bias` and `signal_amplitude` (Step 2).
 
 Setup helpers, which call pyCCL and run outside JAX transformations:
 `prepare_rsd`, `prepare_power_bins`, `prepare_prediction`,
-`prepare_fourier`, plus
+`prepare_fourier`, `prepare_noise`, plus
 `CosmoBox.matter_power_grid` (NumPy, from Phil's patch).
 
 ## Porting the NumPy-only parts (agreed 2026-12-07)
@@ -230,8 +238,13 @@ and gradient tests.
       Not ported: `sigmaR`/`sigma8` (diagnostics on a binned spectrum with
       NaN filtering) and the `window`/`window1` helpers (internal). Two
       NumPy issues found; see Decisions.*
-- [ ] 4. **Noise**: `NoiseModel.realise_radiometer_noise` and
-      `meerklass.hitmap_thermal_noise`.
+- [x] 4. **Noise**: `NoiseModel.realise_radiometer_noise` and
+      `meerklass.hitmap_thermal_noise`. *Done, with `prepare_noise`: both
+      take unit normal draws as input (NumPy's own draws reproduce the
+      NumPy output to 1e-12); gradients with respect to Tinst, tp, fov,
+      Ndish and the sample time agree with NumPy finite differences to
+      1e-7. Empty or masked voxels are zero and have zero gradient. One
+      NumPy issue found; see Decisions.*
 - [ ] 5. **Filters**: `mean_spectrum_filter`, `angular_bandpass_filter`,
       then `pca_filter`, `meerklass.pca_masked_weighted` and
       `pca_transfer_function`. PCA gradients are unstable where retained

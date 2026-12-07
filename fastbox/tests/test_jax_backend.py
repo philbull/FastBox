@@ -614,3 +614,71 @@ def test_apply_transfer_fn_matches_numpy_with_gradient(make_box):
               - np.sum(weights * np.asarray(box.apply_transfer_fn(field_k, transfer(15.0 - step))).real)
               ) / (2 * step)
     np.testing.assert_allclose(derivative, fd, rtol=1e-7)
+
+
+def test_radiometer_noise_matches_numpy_with_gradients(make_box):
+    from fastbox.noise import NoiseModel
+    box = make_box(box_scale=(500., 500., 300.), nsamp=(25, 25, 10))  # square pixels
+    inputs = fbj.prepare_noise(box)
+    model = NoiseModel(box)
+    params = np.array([20.0, 1000.0, 1.0, 64.0])  # Tinst, tp, fov, Ndish
+    np.random.seed(5)
+    unit = np.random.normal(0., 1., box.k.shape)
+
+    def numpy_noise(p):
+        np.random.seed(5)
+        return model.realise_radiometer_noise(*p)
+
+    weights = np.random.default_rng(19).normal(size=box.k.shape)
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(fbj.realise_radiometer_noise(unit, inputs, *params),
+                                   numpy_noise(params), rtol=1e-12)
+
+        def loss(p):
+            return jnp.sum(weights * fbj.realise_radiometer_noise(unit, inputs, *p))
+
+        derivative = jax.grad(loss)(params)
+    for i in range(4):
+        shift = np.zeros(4)
+        shift[i] = 1e-6 * params[i]
+        fd = (np.sum(weights * numpy_noise(params + shift))
+              - np.sum(weights * numpy_noise(params - shift))) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-7)
+
+
+def test_radiometer_noise_uses_full_pixel_solid_angle(make_box):
+    # Non-square pixels: the rms scales with 1/sqrt(dtheta_x dtheta_y)
+    square = make_box(box_scale=(500., 500., 300.), nsamp=(25, 25, 10))
+    tall = make_box(box_scale=(500., 1000., 300.), nsamp=(25, 25, 10))
+    unit = np.ones(square.k.shape)
+    with jax.enable_x64(True):
+        ratio = (fbj.realise_radiometer_noise(unit, fbj.prepare_noise(tall), 20., 1000., 1., 64)
+                 / fbj.realise_radiometer_noise(unit, fbj.prepare_noise(square), 20., 1000., 1., 64))
+    np.testing.assert_allclose(ratio, 1.0 / np.sqrt(2.0), rtol=1e-6)
+
+
+def test_hitmap_noise_matches_numpy_with_gradient(make_box):
+    from fastbox.meerklass import hitmap_thermal_noise
+    box = make_box(nsamp=(12, 13, 14))
+    rng = np.random.default_rng(20)
+    hits = rng.integers(0, 50, size=box.k.shape).astype(float)
+    mask = rng.uniform(size=box.k.shape[:2]) > 0.2
+    frequency = np.linspace(971.0, 1023.0, box.k.shape[2])
+    unit = np.random.default_rng(6).standard_normal(hits.shape)
+    weights = rng.normal(size=box.k.shape)
+    with jax.enable_x64(True):
+        got = fbj.hitmap_thermal_noise(unit, hits, mask, frequency, t_sample_s=2.0)
+        np.testing.assert_allclose(
+            got, hitmap_thermal_noise(box, hits, mask, frequency, t_sample_s=2.0, seed=6),
+            rtol=1e-12)
+        assert np.all(np.asarray(got)[(hits == 0) | ~mask[..., None]] == 0.0)
+
+        def loss(t):
+            return jnp.sum(weights * fbj.hitmap_thermal_noise(unit, hits, mask, frequency, t))
+
+        derivative = jax.grad(loss)(2.0)
+    step = 1e-6
+    fd = (np.sum(weights * hitmap_thermal_noise(box, hits, mask, frequency, 2.0 + step, seed=6))
+          - np.sum(weights * hitmap_thermal_noise(box, hits, mask, frequency, 2.0 - step, seed=6))
+          ) / (2 * step)
+    np.testing.assert_allclose(derivative, fd, rtol=1e-7)
