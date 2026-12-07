@@ -1,9 +1,8 @@
 # JAX backend
 
-`fastbox.jax_backend` provides JAX versions of the Gaussian density,
-linear redshift-space distortion, Gaussian beam and power spectrum steps,
-so a likelihood built from them can be differentiated with `jax.grad` and
-compiled with `jax.jit`. It needs the optional JAX dependency:
+`fastbox.jax_backend` provides JAX versions of the FastBox simulation and
+analysis steps listed below, so a likelihood built from them can be
+differentiated with `jax.grad` and compiled with `jax.jit`. It needs the optional JAX dependency:
 `pip install '.[jax]'`, which installs JAX 0.12.1 or later and so needs
 Python 3.12 or later. The rest of FastBox works without JAX.
 
@@ -25,7 +24,12 @@ Python 3.12 or later. The rest of FastBox works without JAX.
    also be a parameter itself, e.g. in Hamiltonian Monte Carlo.
 
 The README has a complete example that fits bias, velocity dispersion and
-beam width to mock data by maximising a field-level likelihood.
+beam width to mock data by maximising a field-level likelihood. The notebook
+`examples/jax_differentiability.ipynb` goes further: a full HI survey forward
+model (signal, foregrounds, noise, PCA cleaning) with checked gradients, a
+power-spectrum fit validated on 200 mocks, reconstruction of the 32³
+white-noise field through foreground cleaning, a counts-in-cells fit, and
+forecast sensitivities.
 
 ## Agreement with the NumPy implementation
 

@@ -49,10 +49,17 @@ pip install git+https://github.com/ska-sa/katbeam.git
 
 ## Differentiable Gaussian-box pipeline
 
-`fastbox.jax_backend` has JAX versions of the Gaussian density, linear
-redshift-space distortion, Gaussian beam and power spectrum steps, so a
-likelihood built from them can be differentiated with `jax.grad` and compiled
-with `jax.jit`. Install the optional JAX extra with `pip install '.[jax]'`
+`fastbox.jax_backend` has JAX versions of the FastBox simulation and analysis
+steps (density and velocity fields, redshift-space distortions, HI mocks,
+beams, foregrounds, noise, PCA cleaning, power spectra and their models, mesh
+assignment, expected counts and forecast noise), so a likelihood built from
+them can be differentiated with `jax.grad` and compiled with `jax.jit`. The
+full list, with the NumPy code each one matches, is in
+[docs/jax_backend.md](docs/jax_backend.md), and
+[examples/jax_differentiability.ipynb](examples/jax_differentiability.ipynb)
+shows what gradients make possible: power-spectrum fits with Fisher errors,
+field-level reconstruction through foreground cleaning, counts-in-cells
+inference and forecast sensitivities. Install the optional JAX extra with `pip install '.[jax]'`
 (JAX 0.12.1 or later, which needs Python 3.12 or later).
 
 Prepare the box geometry and pyCCL inputs (`matter_power_grid`,
@@ -120,8 +127,9 @@ instead of a field, `fbj.estimate_power_spectrum(field, fbj.prepare_power_bins(b
 is differentiable too (shell membership is fixed).
 
 The example and the tests use double precision (`jax_enable_x64`). Use it
-whenever you compare results with the NumPy implementation. Catalogues,
-interpolated RSD and foreground cleaning are still NumPy/SciPy only.
+whenever you compare results with the NumPy implementation. Catalogue
+generation (Poisson draws) stays in NumPy; for inference use
+`fbj.expected_counts` with `fbj.poisson_log_likelihood`.
 
 ## Current features
 

@@ -338,6 +338,17 @@ and gradient tests.
       finite differences to 1e-6. The pyCCL helpers (`lmax_for_redshift`,
       `lmin_for_redshift`, `number_density_to_area_density`,
       `tracer_spectro`) stay in NumPy.*
+- [x] **Example notebook** (after all ports, as agreed):
+      `examples/jax_differentiability.ipynb`, executed, runs on a CPU in
+      ~4 minutes. Sections: HI forward model with foregrounds, noise and
+      PCA cleaning, gradients vs finite differences; power-spectrum fit
+      (bias, sigma_v) with Hessian errors, matching the scatter of 200
+      mocks once the covariance includes the spread of P(k) within each
+      shell (beam + RSD); MAP reconstruction of the 32^3 white-noise field
+      through fixed-projector PCA cleaning; counts-in-cells fit with unit
+      normal pulls; forecast elasticities d ln(S/N)/d ln x. Figures are
+      saved as PNG + PDF to `examples/jax_differentiability_figures/`
+      (git-ignored; they are embedded in the notebook).
 
 ## Kept in NumPy (for Phil to check)
 

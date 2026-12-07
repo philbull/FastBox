@@ -129,3 +129,6 @@ dmypy.json
 .pyre/
 test-reports/
 site/
+
+# Figures written by examples/jax_differentiability.ipynb
+examples/jax_differentiability_figures/
