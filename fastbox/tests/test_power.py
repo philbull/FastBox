@@ -209,3 +209,31 @@ def test_gaussian_beam_matches_model(make_box):
     model = np.exp(-(kx[:, None]**2 + ky[None, :]**2) * R**2)
     sel = model > 0.05
     assert np.allclose(Bk2[sel], model[sel], rtol=1e-3)
+
+
+def test_negative_widths_act_like_their_absolute_values(make_box, theory):
+    # Only sigma_nl**2 and sigdeg**2 enter the predictions, as in
+    # CosmoBox.linear_rsd_density and GaussianBeamModel.
+    box = make_box(box_scale=(600., 700., 800.), nsamp=(12, 13, 14))
+    km, pkm = theory(box)
+    power = Power(box)
+    for args, kwargs in [
+        ((km, pkm, 1.6, 0.2), dict(sigdeg=1.0, sigma_nl=300.)),
+        ((km, pkm, 1.2), dict(MAS="CIC", sigma_nl=300.)),
+    ]:
+        predict = (power.predict_hi_power_spectrum if "sigdeg" in kwargs
+                   else power.predict_galaxy_power_spectrum)
+        flipped = {key: -value if key in ("sigdeg", "sigma_nl") else value
+                   for key, value in kwargs.items()}
+        for got, expected in zip(predict(*args, **flipped), predict(*args, **kwargs)):
+            np.testing.assert_allclose(got, expected, rtol=1e-14)
+    cross = dict(bias_HI=1.6, bias_gal=1.2, Tb=0.2, MAS="CIC")
+    for got, expected in zip(
+            power.predict_cross_spectrum(km, pkm, sigdeg=-1.0, sigma_nl=-300., **cross),
+            power.predict_cross_spectrum(km, pkm, sigdeg=1.0, sigma_nl=300., **cross)):
+        np.testing.assert_allclose(got, expected, rtol=1e-14)
+    k = np.logspace(-3, 0, 40)
+    np.testing.assert_allclose(
+        power.predict_matter_power_spectrum(k, rsd=True, sigma_nl=-300.)[1],
+        power.predict_matter_power_spectrum(k, rsd=True, sigma_nl=300.)[1],
+        rtol=1e-14)

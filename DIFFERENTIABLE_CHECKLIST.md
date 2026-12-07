@@ -135,10 +135,19 @@ merging into `main`.
 One pushed step at a time, each with parity tests against the NumPy code
 and gradient tests.
 
-- [ ] 1. **Power-spectrum predictors**: `Power.predict_matter_power_spectrum`,
+- [x] 1. **Power-spectrum predictors**: `Power.predict_matter_power_spectrum`,
       `predict_hi_power_spectrum`, `predict_galaxy_power_spectrum`,
       `predict_cross_spectrum`, and the mass-assignment window
-      (`get_discrete_window_correction`).
+      (`get_discrete_window_correction`). *Done: JAX versions plus
+      `prepare_prediction`; parity to 1e-12 across HI/galaxy/cross, MAS
+      None/NGP/CIC, RSD on/off and FoG models; gradients with respect to
+      every parameter and the tabulated P(k) agree with NumPy finite
+      differences to 1e-8. NumPy: removed the remaining sign clamps
+      (negative `sigma_nl` in `predict_matter_power_spectrum`, negative
+      `sigdeg` in the HI and cross predictors now act like their absolute
+      values, as in `GaussianBeamModel`) and two unused `R_nl` lines. The
+      continuous `get_window_correction_grid` is not used by the predictors
+      and has no parameters, so it is not ported.*
 - [ ] 2. **Log-normal field** (`CosmoBox.lognormal`) and the HI signal
       amplitude and bias formulas (`tracers.py`).
 - [ ] 3. **Velocity and potential fields, smoothing**

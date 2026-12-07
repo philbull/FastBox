@@ -303,12 +303,11 @@ class Power(object):
         scale_factor = 1.0 / (1.0 + z)
         h = self.box.cosmo['h']
         Hz = 100. * h * ccl.h_over_h0(self.box.cosmo, scale_factor)
-        # Transverse Beam Scale
-        if sigdeg > 0:
-            chi_mpc = ccl.comoving_radial_distance(self.box.cosmo, scale_factor)
-            R_beam = np.radians(sigdeg) * (chi_mpc )
-        else:
-            R_beam = 0.0
+        # Transverse beam scale. Only sigdeg**2 enters, so a negative width
+        # acts like its absolute value (as in GaussianBeamModel), and
+        # sigdeg = 0 gives no beam.
+        chi_mpc = ccl.comoving_radial_distance(self.box.cosmo, scale_factor)
+        R_beam = np.radians(sigdeg) * chi_mpc
         '''    
         # LoS Channel Scale
         if channel:
@@ -320,14 +319,9 @@ class Power(object):
         else:
             R_chan = 0.0
         '''
-        # RSD Linear Growth Rate (f) and FoG Scale (R_nl)
+        # RSD linear growth rate (the FoG scale is set in _get_fog_damping)
         if rsd:
             f = ccl.growth_rate(self.box.cosmo, scale_factor)
-            if sigma_nl > 0:
-                # Convert km/s to comoving Mpc/h
-                R_nl = (sigma_nl * (1.0 + z) / Hz)
-            else:
-                R_nl = 0.0
         
         # =======================================================
         # 2. Create the exact 3D Fourier Grid
@@ -372,10 +366,7 @@ class Power(object):
         pk_3d = pk_3d * (Tb**2)
         
         # --- Observational Damping ---
-        if sigdeg > 0:
-            D2_beam = np.exp(-k_perp_sq * (R_beam**2))
-        else:
-            D2_beam = 1.0
+        D2_beam = np.exp(-k_perp_sq * (R_beam**2))
         '''    
         if channel:
             k_par = np.sqrt(k_par_sq)
@@ -567,16 +558,15 @@ class Power(object):
         # Transverse beam scale in Mpc. The FastBox FFT grid and CCL
         # comoving distances are both expressed in Mpc, so no h conversion is
         # applied here.
-        if sigdeg > 0:
-            chi_mpc = ccl.comoving_radial_distance(self.box.cosmo, scale_factor)
-            R_beam = np.radians(sigdeg) * chi_mpc
-        else:
-            R_beam = 0.0
+        # Only sigdeg**2 enters, so a negative width acts like its absolute
+        # value (as in GaussianBeamModel), and sigdeg = 0 gives no beam.
+        chi_mpc = ccl.comoving_radial_distance(self.box.cosmo, scale_factor)
+        R_beam = np.radians(sigdeg) * chi_mpc
 
-        # Calculate RSD parameters. This must match CosmoBox.linear_rsd_density.
+        # Calculate RSD parameters. This must match CosmoBox.linear_rsd_density
+        # (the FoG scale is set in _get_fog_damping).
         if rsd:
             f = ccl.growth_rate(self.box.cosmo, scale_factor)
-            R_nl = sigma_nl / (scale_factor * Hz) if sigma_nl > 0 else 0.0
 
         # =======================================================
         # 2. Create the exact 3D Fourier Grid
@@ -619,7 +609,7 @@ class Power(object):
         pk_3d = pk_3d * Tb
         
         # --- Observational Damping ---
-        D2_beam = np.exp(-k_perp_sq * (R_beam**2)) if sigdeg > 0 else 1.0
+        D2_beam = np.exp(-k_perp_sq * (R_beam**2))
   
         # Cross-power uses exactly one power of the beam (sqrt(D2_beam) = B_beam)
         pk_3d_obs = pk_3d * np.sqrt(D2_beam)
@@ -712,11 +702,9 @@ class Power(object):
             Hz = 100. * self.box.cosmo['h'] * ccl.h_over_h0(self.box.cosmo, self.box.scale_factor)
             
             # 3. Finger of God (FoG) Scale
-            # Since k is in Mpc^-1, R_nl must be in Mpc
-            if sigma_nl > 0:
-                R_nl = (sigma_nl * (1.0 + z)) / Hz
-            else:
-                R_nl = 0.0
+            # Since k is in Mpc^-1, R_nl must be in Mpc. Only sigma_nl**2
+            # enters, so a negative value acts like its absolute value.
+            R_nl = (sigma_nl * (1.0 + z)) / Hz
                 
             # 4. Spherically Average over mu (angle to the line of sight)
             n_mu = 200
@@ -732,10 +720,7 @@ class Power(object):
             kaiser_factor = (1.0 + f * (mu_grid**2))**2
             
             # FoG Damping: exp(-(k * mu * R_nl)^2)
-            if sigma_nl > 0:
-                fog_damping = np.exp(-((k_grid * mu_grid * R_nl)**2))
-            else:
-                fog_damping = 1.0
+            fog_damping = np.exp(-((k_grid * mu_grid * R_nl)**2))
                 
             # Combine to get the 2D Redshift-Space Power Spectrum
             pk_2d = pk_grid * kaiser_factor * fog_damping

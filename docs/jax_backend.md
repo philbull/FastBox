@@ -12,8 +12,9 @@ Python 3.12 or later. The rest of FastBox works without JAX.
 1. **Set up fixed inputs outside JAX transformations.** Use
    `CosmoBox.matter_power_grid` for P(k) on the FFT grid,
    `prepare_rsd` for the line-of-sight geometry, growth rate and aH,
-   `CosmoBox.pixel_array` for the beam, and `prepare_power_bins` for the
-   power spectrum shells. These call pyCCL, which is not differentiable.
+   `CosmoBox.pixel_array` for the beam, `prepare_power_bins` for the
+   power spectrum shells, and `prepare_prediction` for the gridded
+   power spectrum predictions. These call pyCCL, which is not differentiable.
 2. **Pass them to the kernels** inside the function you differentiate. The
    kernels only take arrays and numbers, so a differentiable cosmology code
    could supply P(k), the growth rate and aH instead of pyCCL.
@@ -36,6 +37,10 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `linear_rsd_density` | `CosmoBox.linear_rsd_density` |
 | `convolve_gaussian_beam` | `GaussianBeamModel.convolve_fft` |
 | `estimate_power_spectrum` | `Power.estimate_weighted_power_spectrum` |
+| `predict_hi_power_spectrum` | `Power.predict_hi_power_spectrum` |
+| `predict_galaxy_power_spectrum` | `Power.predict_galaxy_power_spectrum` |
+| `predict_cross_spectrum` | `Power.predict_cross_spectrum` |
+| `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum` (the `rsd=True` part; pass P(k) in) |
 
 Power spectrum shells are fixed, so there are no gradients with respect to
 the bin edges or the box geometry.

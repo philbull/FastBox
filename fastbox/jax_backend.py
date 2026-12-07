@@ -1,4 +1,5 @@
-"""JAX kernels for the Gaussian density, linear RSD, beam and power pipeline.
+"""JAX kernels for the Gaussian density, linear RSD, beam and power pipeline,
+and for the gridded power spectrum predictions.
 
 Prepare box-dependent inputs outside JAX transformations. Inside a transformed
 function, pass those inputs as arrays and scalars, or supply them from a
@@ -28,6 +29,17 @@ class PowerBins(NamedTuple):
     counts: np.ndarray
 
 
+class PredictionInputs(NamedTuple):
+    k: np.ndarray
+    k_parallel_squared: np.ndarray
+    k_perp_squared: np.ndarray
+    cic_window: np.ndarray
+    growth_rate: float
+    aH: float
+    comoving_distance: float
+    bins: PowerBins
+
+
 def prepare_rsd(box, redshift=None):
     """Prepare Fourier geometry and pyCCL background for the RSD kernel.
 
@@ -44,12 +56,45 @@ def prepare_rsd(box, redshift=None):
     )
 
 
-def prepare_power_bins(box):
-    """Prepare the same fixed Fourier shells as FastBox's power estimator."""
+def _power_bins(box, k):
     edges = Power(box)._power_bin_edges()
-    shell_ids = np.digitize(box.k.ravel(), edges)
+    shell_ids = np.digitize(np.ravel(k), edges)
     counts = np.bincount(shell_ids, minlength=edges.size + 1)
     return PowerBins(0.5 * (edges[1:] + edges[:-1]), shell_ids, counts)
+
+
+def prepare_power_bins(box):
+    """Prepare the same fixed Fourier shells as FastBox's power estimator."""
+    return _power_bins(box, box.k)
+
+
+def prepare_prediction(box):
+    """Prepare the Fourier grid and pyCCL background for the predictions.
+
+    Matches the grid, shells, growth rate, aH, comoving distance and
+    cloud-in-cell window used by ``Power.predict_hi_power_spectrum``,
+    ``predict_galaxy_power_spectrum`` and ``predict_cross_spectrum`` at
+    ``box.redshift``.
+    """
+    spacing = (box.Lx / box.Nx, box.Ly / box.Ny, box.Lz / box.Nz)
+    kx, ky, kz = (2.0 * np.pi * np.fft.fftfreq(n, d=d)
+                  for n, d in zip((box.Nx, box.Ny, box.Nz), spacing))
+    kx, ky, kz = kx[:, None, None], ky[None, :, None], kz[None, None, :]
+    k_perp_squared = kx**2 + ky**2
+    k_parallel_squared = kz**2
+    k = np.sqrt(k_perp_squared + k_parallel_squared)
+    # Discrete CIC kernel [1/8, 3/4, 1/8] per axis, as in
+    # Power.get_discrete_window_correction (which returns its square).
+    wx, wy, wz = (0.75 + 0.25 * np.cos(ki * d)
+                  for ki, d in zip((kx, ky, kz), spacing))
+    cic_window = wx * wy * wz
+    a = box.scale_factor
+    H = 100.0 * box.cosmo["h"] * ccl.h_over_h0(box.cosmo, a)
+    return PredictionInputs(
+        k, k_parallel_squared, k_perp_squared, cic_window,
+        ccl.growth_rate(box.cosmo, a), a * H,
+        ccl.comoving_radial_distance(box.cosmo, a), _power_bins(box, k),
+    )
 
 
 def gaussian_density(white_noise, pk, boxfactor):
@@ -139,15 +184,25 @@ def estimate_power_spectrum(field, bins, boxfactor, field2=None, w1=None, w2=Non
     mode_power = (modes * jnp.conj(other_modes)).real.ravel()
     mode_power /= boxfactor * jnp.mean(weight1 * weight2)
 
+    return _shell_average(mode_power, bins)
+
+
+def _shell_average(values, bins):
+    """Mean of ``values`` over each shell and the standard error std/sqrt(N).
+
+    Empty shells return NaN. Shells where all values agree have zero error
+    and zero error gradient.
+    """
+    values = jnp.ravel(values)
     counts = jnp.asarray(bins.counts)
     safe_counts = jnp.maximum(counts, 1)
-    means = segment_sum(mode_power, bins.shell_ids, num_segments=counts.size) / safe_counts
-    residuals = mode_power - means[bins.shell_ids]
+    means = segment_sum(values, bins.shell_ids, num_segments=counts.size) / safe_counts
+    residuals = values - means[bins.shell_ids]
     squared_residuals = segment_sum(
         residuals**2, bins.shell_ids, num_segments=counts.size
     )
     nonzero_variance = squared_residuals != 0.0
-    # Avoid differentiating sqrt at zero when all modes in a shell agree.
+    # Avoid differentiating sqrt at zero when all values in a shell agree.
     safe_variance = jnp.where(nonzero_variance, squared_residuals, 1.0)
     errors = jnp.where(nonzero_variance, jnp.sqrt(safe_variance) / safe_counts, 0.0)
     populated = counts[1:-1] > 0
@@ -156,3 +211,89 @@ def estimate_power_spectrum(field, bins, boxfactor, field2=None, w1=None, w2=Non
         jnp.where(populated, means[1:-1], jnp.nan),
         jnp.where(populated, errors[1:-1], jnp.nan),
     )
+
+
+def _tracer_amplitude(inputs, bias, rsd, sigma_nl, fog_model, amplitude=1.0,
+                      sigdeg=0.0, MAS=None):
+    """Per-mode amplitude of a tracer: an auto-spectrum is its square times
+    P(k), and a cross-spectrum the product of two tracers' amplitudes.
+
+    Only ``sigma_nl**2`` and ``sigdeg**2`` enter. Keep ``rsd``,
+    ``fog_model`` and ``MAS`` static.
+    """
+    if rsd:
+        k_squared = inputs.k**2
+        nonzero = k_squared > 0.0
+        safe_k_squared = jnp.where(nonzero, k_squared, 1.0)
+        mu_squared = jnp.where(nonzero, inputs.k_parallel_squared / safe_k_squared, 0.0)
+        x_squared = inputs.k_parallel_squared * (sigma_nl / inputs.aH)**2
+        fog_model = "none" if fog_model is None else fog_model.lower()
+        if fog_model == "lorentzian":
+            damping = 1.0 / jnp.sqrt(1.0 + x_squared)
+        elif fog_model == "gaussian":
+            damping = jnp.exp(-0.5 * x_squared)
+        elif fog_model == "none":
+            damping = 1.0
+        else:
+            raise ValueError("fog_model must be 'lorentzian', 'gaussian', 'none' or None")
+        transfer = (bias + inputs.growth_rate * mu_squared) * damping
+    else:
+        transfer = bias * jnp.ones_like(inputs.k)
+    beam_scale = jnp.deg2rad(sigdeg) * inputs.comoving_distance
+    transfer = transfer * amplitude * jnp.exp(-0.5 * inputs.k_perp_squared * beam_scale**2)
+    if MAS is None or MAS.upper() == "NGP":
+        return transfer
+    if MAS.upper() == "CIC":
+        return transfer * inputs.cic_window
+    raise ValueError(f"Unsupported MAS: '{MAS}'. Must be 'NGP', 'CIC' or None.")
+
+
+def _gridded_prediction(km, pkm, inputs, amplitude1, amplitude2):
+    pk = jnp.interp(jnp.ravel(inputs.k), jnp.asarray(km), jnp.asarray(pkm))
+    return _shell_average(pk * jnp.ravel(amplitude1 * amplitude2), inputs.bins)
+
+
+def predict_hi_power_spectrum(km, pkm, inputs, bias, Tb, sigdeg, rsd=True,
+                              sigma_nl=120.0, fog_model="lorentzian"):
+    """JAX version of ``Power.predict_hi_power_spectrum``.
+
+    ``inputs`` comes from ``prepare_prediction``. Returns bin centres, the
+    shell-averaged model and its spread within each shell over sqrt(N).
+    """
+    amplitude = _tracer_amplitude(inputs, bias, rsd, sigma_nl, fog_model,
+                                  amplitude=Tb, sigdeg=sigdeg)
+    return _gridded_prediction(km, pkm, inputs, amplitude, amplitude)
+
+
+def predict_galaxy_power_spectrum(km, pkm, inputs, bias, MAS="NGP", rsd=True,
+                                  sigma_nl=120.0, fog_model="lorentzian"):
+    """JAX version of ``Power.predict_galaxy_power_spectrum``."""
+    amplitude = _tracer_amplitude(inputs, bias, rsd, sigma_nl, fog_model, MAS=MAS)
+    return _gridded_prediction(km, pkm, inputs, amplitude, amplitude)
+
+
+def predict_cross_spectrum(km, pkm, inputs, bias_HI, bias_gal, Tb, sigdeg,
+                           MAS="NGP", rsd=True, sigma_nl=120.0,
+                           fog_model="lorentzian"):
+    """JAX version of ``Power.predict_cross_spectrum``: one power each of
+    the beam (HI) and the mass-assignment window (galaxies)."""
+    hi = _tracer_amplitude(inputs, bias_HI, rsd, sigma_nl, fog_model,
+                           amplitude=Tb, sigdeg=sigdeg)
+    galaxies = _tracer_amplitude(inputs, bias_gal, rsd, sigma_nl, fog_model, MAS=MAS)
+    return _gridded_prediction(km, pkm, inputs, hi, galaxies)
+
+
+def predict_matter_power_spectrum(k, pk, growth_rate, aH, sigma_nl=0.0, n_mu=200):
+    """Redshift-space matter power, averaged over mu in [0, 1].
+
+    JAX version of the ``rsd=True`` branch of
+    ``Power.predict_matter_power_spectrum``: Kaiser factor (1 + f mu^2)^2
+    and Gaussian FoG damping exp(-(k mu sigma_nl / aH)^2). Supply ``pk``
+    (e.g. from pyCCL, outside JAX transformations) and the background
+    values from ``prepare_rsd``. Only ``sigma_nl**2`` enters.
+    """
+    mu = jnp.linspace(0.0, 1.0, n_mu)
+    k, pk = jnp.asarray(k)[:, None], jnp.asarray(pk)[:, None]
+    kaiser = (1.0 + growth_rate * mu**2)**2
+    damping = jnp.exp(-(k * mu * sigma_nl / aH)**2)
+    return jnp.trapezoid(pk * kaiser * damping, x=mu, axis=1)

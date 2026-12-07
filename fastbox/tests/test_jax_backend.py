@@ -309,3 +309,113 @@ def test_readme_example_recovers_parameters():
     fit, truth, errors = namespace["fit"], namespace["truth"], namespace["errors"]
     assert fit.success
     assert np.all(np.abs((fit.x - truth) / errors) < 4.0)
+
+
+PREDICTION_CASES = [
+    # (kind, keyword arguments for both the NumPy and JAX predictors)
+    ("hi", dict(bias=1.6, Tb=0.2, sigdeg=1.0)),
+    ("hi", dict(bias=1.6, Tb=0.2, sigdeg=0.0, fog_model="gaussian")),
+    ("hi", dict(bias=1.6, Tb=0.2, sigdeg=1.0, rsd=False)),
+    ("galaxy", dict(bias=1.2, MAS="NGP")),
+    ("galaxy", dict(bias=1.2, MAS="CIC", fog_model="Gaussian")),
+    ("galaxy", dict(bias=1.2, MAS=None, rsd=False)),
+    ("cross", dict(bias_HI=1.6, bias_gal=1.2, Tb=0.2, sigdeg=1.0, MAS="CIC")),
+    ("cross", dict(bias_HI=1.6, bias_gal=1.2, Tb=0.2, sigdeg=0.5,
+                   MAS="NGP", fog_model="none")),
+    ("cross", dict(bias_HI=1.6, bias_gal=1.2, Tb=0.2, sigdeg=1.0,
+                   MAS=None, rsd=False)),
+]
+
+
+def _predictors(box):
+    power = Power(box)
+    return {
+        "hi": (power.predict_hi_power_spectrum, fbj.predict_hi_power_spectrum),
+        "galaxy": (power.predict_galaxy_power_spectrum,
+                   fbj.predict_galaxy_power_spectrum),
+        "cross": (power.predict_cross_spectrum, fbj.predict_cross_spectrum),
+    }
+
+
+@pytest.mark.parametrize("kind, kwargs", PREDICTION_CASES)
+def test_predictions_match_numpy(make_box, theory, kind, kwargs):
+    box = make_box(box_scale=(600., 700., 800.), nsamp=(24, 25, 26))
+    km, pkm = theory(box)
+    inputs = fbj.prepare_prediction(box)
+    numpy_predict, jax_predict = _predictors(box)[kind]
+    expected = numpy_predict(km, pkm, **kwargs)
+    with jax.enable_x64(True):
+        got = jax_predict(km, pkm, inputs, **kwargs)
+    for g, e in zip(got, expected):
+        np.testing.assert_allclose(g, e, rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.parametrize("sigma_nl", [0.0, 300.0])
+def test_matter_prediction_matches_numpy(make_box, sigma_nl):
+    box = make_box(nsamp=8)
+    k = np.logspace(-3, 0, 60)
+    _, expected = Power(box).predict_matter_power_spectrum(
+        k, rsd=True, sigma_nl=sigma_nl)
+    _, pk = Power(box).predict_matter_power_spectrum(k, rsd=False)
+    rsd = fbj.prepare_rsd(box)
+    with jax.enable_x64(True):
+        got = fbj.predict_matter_power_spectrum(
+            k, pk, rsd.growth_rate, rsd.aH, sigma_nl=sigma_nl)
+    np.testing.assert_allclose(got, expected, rtol=1e-12)
+
+
+def test_prediction_rejects_unknown_options(make_box, theory):
+    box = make_box(nsamp=8)
+    km, pkm = theory(box)
+    inputs = fbj.prepare_prediction(box)
+    with pytest.raises(ValueError, match="MAS"):
+        fbj.predict_galaxy_power_spectrum(km, pkm, inputs, 1.2, MAS="TSC")
+    with pytest.raises(ValueError, match="fog_model"):
+        fbj.predict_galaxy_power_spectrum(km, pkm, inputs, 1.2, fog_model="cauchy")
+
+
+@pytest.mark.parametrize("kind, params, steps", [
+    # bias, Tb, sigdeg, sigma_nl
+    ("hi", (1.6, 0.2, 1.0, 300.0), (1e-6, 1e-7, 1e-6, 1e-3)),
+    # bias, sigma_nl
+    ("galaxy", (1.2, 300.0), (1e-6, 1e-3)),
+    # bias_HI, bias_gal, Tb, sigdeg, sigma_nl
+    ("cross", (1.6, 1.2, 0.2, 1.0, 300.0), (1e-6, 1e-6, 1e-7, 1e-6, 1e-3)),
+])
+def test_prediction_gradients_match_numpy(make_box, theory, kind, params, steps):
+    # Gradient of a weighted sum over shells of the prediction (and its
+    # within-shell spread) with respect to the model parameters and the
+    # tabulated P(k), against central differences of the NumPy predictor.
+    box = make_box(box_scale=(600., 700., 800.), nsamp=(16, 17, 18))
+    km, pkm = theory(box)
+    inputs = fbj.prepare_prediction(box)
+    numpy_predict, jax_predict = _predictors(box)[kind]
+    extra = {"galaxy": dict(MAS="CIC"), "cross": dict(MAS="CIC")}.get(kind, {})
+    names = {"hi": ("bias", "Tb", "sigdeg", "sigma_nl"),
+             "galaxy": ("bias", "sigma_nl"),
+             "cross": ("bias_HI", "bias_gal", "Tb", "sigdeg", "sigma_nl")}[kind]
+    factors = np.random.default_rng(8).uniform(0.5, 2.0, inputs.bins.centers.size)
+
+    def numpy_loss(values, spectrum):
+        _, model, spread = numpy_predict(km, spectrum, **dict(zip(names, values)), **extra)
+        return np.nansum(factors * (model + spread))
+
+    def jax_loss(values, spectrum):
+        _, model, spread = jax_predict(km, spectrum, inputs,
+                                       **dict(zip(names, values)), **extra)
+        return jnp.nansum(factors * (model + spread))
+
+    with jax.enable_x64(True):
+        values = np.array(params, dtype=float)
+        grad_params, grad_pk = jax.jit(jax.grad(jax_loss, argnums=(0, 1)))(values, pkm)
+        for i, step in enumerate(steps):
+            shift = np.zeros_like(values)
+            shift[i] = step
+            fd = (numpy_loss(values + shift, pkm)
+                  - numpy_loss(values - shift, pkm)) / (2 * step)
+            np.testing.assert_allclose(grad_params[i], fd, rtol=1e-6)
+        direction = np.random.default_rng(9).normal(size=pkm.shape) * pkm
+        step = 1e-6
+        fd = (numpy_loss(values, pkm + step * direction)
+              - numpy_loss(values, pkm - step * direction)) / (2 * step)
+        np.testing.assert_allclose(jnp.vdot(grad_pk, direction), fd, rtol=1e-6)
