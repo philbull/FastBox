@@ -682,3 +682,146 @@ def test_hitmap_noise_matches_numpy_with_gradient(make_box):
           - np.sum(weights * hitmap_thermal_noise(box, hits, mask, frequency, 2.0 - step, seed=6))
           ) / (2 * step)
     np.testing.assert_allclose(derivative, fd, rtol=1e-7)
+
+
+def _foreground_cube(shape, seed, ncomp=3, noise=0.05):
+    """Smooth power-law spectra with varying amplitudes, plus white noise."""
+    rng = np.random.default_rng(seed)
+    nu = np.linspace(0.9, 1.1, shape[-1])
+    cube = noise * rng.normal(size=shape)
+    for beta in (-2.7, -2.1, -0.5)[:ncomp]:
+        amp = rng.lognormal(sigma=0.3, size=shape[:2])
+        cube += amp[..., None] * nu**beta
+    return cube
+
+
+def _directional_fd(fn, x, direction, step=1e-6):
+    return (fn(x + step * direction) - fn(x - step * direction)) / (2 * step)
+
+
+def test_mean_spectrum_filter_works_with_jax_as_it_is():
+    from fastbox.filters import mean_spectrum_filter
+    rng = np.random.default_rng(30)
+    field, weights = rng.normal(size=(2, 6, 7, 8))
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(jax.jit(mean_spectrum_filter)(field),
+                                   mean_spectrum_filter(field), rtol=1e-12)
+        # Linear and self-adjoint, so the gradient is the filtered weights
+        derivative = jax.grad(lambda x: jnp.sum(weights * mean_spectrum_filter(x)))(field)
+    np.testing.assert_allclose(derivative, mean_spectrum_filter(weights), atol=1e-14)
+
+
+@pytest.mark.parametrize("shape", [(9, 11, 5), (8, 10, 4)])
+def test_angular_bandpass_matches_numpy_with_gradient(shape):
+    from fastbox.filters import angular_bandpass_filter
+    rng = np.random.default_rng(31)
+    field, weights = rng.normal(size=(2,) + shape)
+    expected = angular_bandpass_filter(field, 0.1, 0.35, d=0.5)
+    assert np.max(np.abs(expected.imag)) < 1e-14
+    with jax.enable_x64(True):
+        got = jax.jit(fbj.angular_bandpass_filter, static_argnums=(3,))(field, 0.1, 0.35, 0.5)
+        assert not jnp.iscomplexobj(got)
+        np.testing.assert_allclose(got, expected.real, rtol=1e-12, atol=1e-14)
+        complex_field = field + 1j * weights
+        np.testing.assert_allclose(fbj.angular_bandpass_filter(complex_field, 0.1, 0.35, 0.5),
+                                   angular_bandpass_filter(complex_field, 0.1, 0.35, d=0.5),
+                                   rtol=1e-12, atol=1e-14)
+        derivative = jax.grad(
+            lambda x: jnp.sum(weights * fbj.angular_bandpass_filter(x, 0.1, 0.35, 0.5)))(field)
+    np.testing.assert_allclose(derivative, angular_bandpass_filter(weights, 0.1, 0.35, d=0.5).real,
+                               atol=1e-13)
+
+
+@pytest.mark.parametrize("nmodes", [0, 3])
+def test_pca_filter_matches_numpy_with_gradient(nmodes):
+    from fastbox.filters import pca_filter
+    field = _foreground_cube((10, 9, 16), seed=32)
+    rng = np.random.default_rng(33)
+    direction, weights = rng.normal(size=(2,) + field.shape)
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(jax.jit(fbj.pca_filter, static_argnums=1)(field, nmodes),
+                                   pca_filter(field, nmodes), rtol=0, atol=1e-11)
+        _, tangent = jax.jvp(lambda x: jnp.sum(weights * fbj.pca_filter(x, nmodes)),
+                             (field,), (direction,))
+    fd = _directional_fd(lambda x: np.sum(weights * pca_filter(x, nmodes)), field, direction)
+    np.testing.assert_allclose(tangent, fd, rtol=1e-6)
+
+
+def test_pca_gradient_with_rank_deficient_covariance():
+    # 3x3 pixels and 20 channels: the covariance has rank 8, so 12
+    # discarded eigenvalues are (numerically) zero
+    from fastbox.filters import pca_filter
+    field = _foreground_cube((3, 3, 20), seed=34)
+    rng = np.random.default_rng(35)
+    direction, weights = rng.normal(size=(2,) + field.shape)
+    with jax.enable_x64(True):
+        derivative = jax.grad(lambda x: jnp.sum(weights * fbj.pca_filter(x, 2)))(field)
+    assert np.all(np.isfinite(derivative))
+    fd = _directional_fd(lambda x: np.sum(weights * pca_filter(x, 2)), field, direction)
+    np.testing.assert_allclose(np.sum(np.asarray(derivative) * direction), fd, rtol=1e-6)
+
+
+@pytest.mark.parametrize("eigenvalues", [[1., 2., 3., 5., 5.],    # retained pair equal
+                                         [1., 1., 3., 5., 6.],    # discarded pair equal
+                                         [1., 2., 3., 5., 5. + 1e-12]])
+def test_leading_projector_gradient_with_degenerate_eigenvalues(eigenvalues):
+    # Differentiating eigh directly is wrong for the first and third cases
+    # (eigenvectors within the retained pair are not unique); the projector is
+    rng = np.random.default_rng(40)
+    rotation, _ = np.linalg.qr(rng.normal(size=(5, 5)))
+    covariance = rotation @ np.diag(eigenvalues) @ rotation.T
+    covariance = 0.5 * (covariance + covariance.T)
+    tangent = rng.normal(size=(5, 5))
+    tangent += tangent.T
+
+    def numpy_projector(c):
+        kept = np.linalg.eigh(c)[1][:, -2:]
+        return kept @ kept.T
+
+    with jax.enable_x64(True):
+        projector, d_projector = jax.jvp(lambda c: fbj.leading_projector(c, 2),
+                                         (covariance,), (tangent,))
+    np.testing.assert_allclose(projector, numpy_projector(covariance), atol=1e-12)
+    fd = _directional_fd(numpy_projector, covariance, tangent)
+    np.testing.assert_allclose(d_projector, fd, atol=1e-8)
+
+
+@pytest.mark.parametrize("nmodes", [0, 2])
+def test_pca_masked_weighted_matches_numpy_with_gradient(nmodes):
+    from fastbox.meerklass import pca_masked_weighted
+    rng = np.random.default_rng(36)
+    cube = _foreground_cube((10, 9, 16), seed=37)
+    hits = rng.integers(0, 40, size=cube.shape).astype(float)
+    hits[0, 0] = 0.0                     # no hits: left out
+    cube[1, 2, 5] = np.nan               # non-finite: left out
+    mask = rng.uniform(size=cube.shape[:2]) > 0.2
+    direction, weights = rng.normal(size=(2,) + cube.shape)
+    expected = pca_masked_weighted(nmodes, cube, mask, hits)
+    with jax.enable_x64(True):
+        compiled = jax.jit(fbj.pca_masked_weighted, static_argnums=0)
+        np.testing.assert_allclose(compiled(nmodes, cube, mask, hits), expected,
+                                   rtol=0, atol=1e-11)
+        derivative = np.asarray(jax.grad(
+            lambda x: jnp.sum(weights * fbj.pca_masked_weighted(nmodes, x, mask, hits)))(cube))
+    # Left-out pixels, including the NaN one, get zero gradient
+    assert np.all(np.isfinite(derivative))
+    assert np.all(derivative[~mask] == 0.0) and np.all(derivative[0, 0] == 0.0)
+    assert np.all(derivative[1, 2] == 0.0)
+    fd = _directional_fd(lambda x: np.sum(weights * pca_masked_weighted(nmodes, x, mask, hits)),
+                         cube, direction)
+    np.testing.assert_allclose(np.sum(derivative * direction), fd, rtol=1e-6)
+
+
+def test_pca_transfer_function_matches_numpy(make_box):
+    from fastbox.filters import pca_filter, pca_transfer_function
+    box = make_box(box_scale=(400., 400., 300.), nsamp=(10, 9, 16))
+    data = _foreground_cube(box.k.shape, seed=38)
+    cleaned = pca_filter(data, 3)
+    mocks = 0.05 * np.random.default_rng(39).normal(size=(3,) + data.shape)
+    queue = iter(mocks)
+    expected = pca_transfer_function(data, cleaned, lambda: next(queue), box, 3, nmocks=3)
+    with jax.enable_x64(True):
+        got = fbj.pca_transfer_function(data, cleaned, mocks, 3,
+                                        fbj.prepare_power_bins(box), box.boxfactor)
+    for g, e in zip(got, expected):
+        np.testing.assert_allclose(g, e, rtol=1e-8)

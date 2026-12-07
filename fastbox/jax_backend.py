@@ -6,8 +6,10 @@ function, pass those inputs as arrays and scalars, or supply them from a
 differentiable cosmology model.
 """
 
+from functools import partial
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pyccl as ccl
@@ -294,6 +296,127 @@ def hitmap_thermal_noise(white_noise, hits, mask, frequency, t_sample_s=2.0):
     t_p_s = jnp.where(valid, hits * t_sample_s, 1.0)
     sigma_mK = 1e3 * T_sys_K / jnp.sqrt(2.0 * delta_nu_hz * t_p_s)
     return jnp.where(valid, jnp.asarray(white_noise) * sigma_mK, 0.0)
+
+
+def angular_bandpass_filter(field, kmin, kmax, d=1.0):
+    """JAX version of ``filters.angular_bandpass_filter``.
+
+    Keeps the transverse modes with ``kmin <= |k_perp| < kmax`` (units of
+    ``numpy.fft.fftfreq`` with pixel width ``d``) in every frequency
+    channel. Differentiable with respect to the field; the band edges are
+    a hard cut, so their gradient is zero. Returns a real array for real
+    input (NumPy returns a complex array whose imaginary part is rounding
+    error), complex otherwise.
+    """
+    field = jnp.asarray(field)
+    kx = np.fft.fftfreq(field.shape[0], d=d)
+    ky = np.fft.fftfreq(field.shape[1], d=d)
+    k_perp = np.sqrt(kx[:, None]**2 + ky[None, :]**2)
+    keep = (k_perp >= kmin) & (k_perp < kmax)
+    filtered = jnp.fft.ifftn(jnp.where(keep[..., None],
+                                       jnp.fft.fftn(field, axes=(0, 1)), 0.0),
+                             axes=(0, 1))
+    return filtered if jnp.iscomplexobj(field) else filtered.real
+
+
+@partial(jax.custom_jvp, nondiff_argnums=(1,))
+def leading_projector(covariance, nmodes):
+    """Projector onto the ``nmodes`` largest-eigenvalue eigenvectors of a
+    symmetric matrix, U U^T.
+
+    The gradient is that of the subspace, which only involves the gaps
+    between retained and discarded eigenvalues. Differentiating
+    ``jnp.linalg.eigh`` directly also differentiates the individual
+    eigenvectors, which are not unique when retained eigenvalues are equal,
+    and then gives wrong gradients (silently; nearly equal eigenvalues lose
+    precision). Here degenerate retained or discarded eigenvalues are fine;
+    the gradient is infinite only when the ``nmodes``-th and
+    ``nmodes+1``-th eigenvalues are equal, where the projector itself jumps.
+    """
+    _, vectors = jnp.linalg.eigh(covariance)
+    kept = vectors[:, vectors.shape[1] - nmodes:]
+    return kept @ kept.T
+
+
+@leading_projector.defjvp
+def _leading_projector_jvp(nmodes, primals, tangents):
+    (covariance,), (d_covariance,) = primals, tangents
+    values, vectors = jnp.linalg.eigh(covariance)
+    split = vectors.shape[1] - nmodes
+    dropped, kept = vectors[:, :split], vectors[:, split:]
+    gap = values[split:][None, :] - values[:split][:, None]
+    d_symmetric = 0.5 * (d_covariance + d_covariance.T)
+    mixing = (dropped.T @ d_symmetric @ kept) / gap
+    d_projector = dropped @ mixing @ kept.T
+    return kept @ kept.T, d_projector + d_projector.T
+
+
+def pca_filter(field, nmodes):
+    """JAX version of ``filters.pca_filter`` (cleaned field only).
+
+    Subtracts the mean spectrum, then removes the ``nmodes`` largest
+    eigenmodes of the frequency-frequency covariance. ``nmodes`` must be a
+    static integer. The gradient uses ``leading_projector``; it is
+    well defined while the ``nmodes``-th eigenvalue is separated from the
+    next one. Not ported: ``fit_powerlaw`` (a ``curve_fit`` fit) and
+    ``return_filter`` (eigenvector signs are arbitrary, so the operator and
+    amplitudes are not unique; use ``leading_projector`` instead).
+    """
+    field = jnp.asarray(field)
+    data = field.reshape((-1, field.shape[-1])).T
+    resid = data - jnp.mean(data, axis=1, keepdims=True)
+    covariance = resid @ resid.T / (resid.shape[1] - 1)
+    cleaned = resid - leading_projector(covariance, nmodes) @ resid
+    return cleaned.T.reshape(field.shape)
+
+
+def pca_masked_weighted(nmodes, cube_mK, mask_xy, hits_xyz):
+    """JAX version of ``meerklass.pca_masked_weighted`` (cleaned cube only).
+
+    Pixels that are masked, have no hits or contain a non-finite value are
+    left out of the weighted covariance and set to zero in the output, as
+    in NumPy; they are handled with weights rather than by indexing, so the
+    function can be jit-compiled with a traced mask. NumPy's error for
+    fewer than two usable pixels is not raised. ``nmodes`` must be static.
+    Not ported: ``return_modes`` (see ``pca_filter``).
+    """
+    cube = jnp.asarray(cube_mK, dtype=float)
+    hits = jnp.asarray(hits_xyz, dtype=float)
+    weights_xy = jnp.mean(hits, axis=-1)
+    usable = (jnp.asarray(mask_xy, dtype=bool)
+              & jnp.all(jnp.isfinite(cube), axis=-1) & (weights_xy > 0.0)).ravel()
+    n_usable = jnp.sum(usable)
+    w = jnp.where(usable, weights_xy.ravel(), 0.0)
+    w = w / (jnp.sum(w) / n_usable)
+
+    X = jnp.where(usable[None, :], cube.reshape(-1, cube.shape[-1]).T, 0.0)
+    X_weighted = X * w[None, :]
+    covariance = X_weighted @ X_weighted.T / (n_usable - 1)
+    covariance = 0.5 * (covariance + covariance.T)
+    if nmodes == 0:
+        cleaned = X
+    else:
+        cleaned = X - leading_projector(covariance, nmodes) @ X
+    return cleaned.T.reshape(cube.shape)
+
+
+def pca_transfer_function(data_cube, cleaned_cube, mocks, nmodes, bins, boxfactor):
+    """JAX version of ``filters.pca_transfer_function``.
+
+    ``mocks`` is an array of mock signal cubes, shape (nmocks, Nx, Ny, Nz),
+    in place of NumPy's ``mock_fn``; ``bins`` comes from
+    ``prepare_power_bins``. Returns the per-mock transfer functions and
+    their mean, as in NumPy:
+    T(k) = P(X_m_clean - X_clean, X_m) / P(X_m, X_m).
+    """
+    def one(mock):
+        injected = pca_filter(data_cube + mock, nmodes) - cleaned_cube
+        _, cross, _ = estimate_power_spectrum(injected, bins, boxfactor, field2=mock)
+        _, auto, _ = estimate_power_spectrum(mock, bins, boxfactor)
+        return cross / auto
+
+    per_mock = jax.lax.map(one, jnp.asarray(mocks))
+    return per_mock, jnp.mean(per_mock, axis=0)
 
 
 def lognormal(field):

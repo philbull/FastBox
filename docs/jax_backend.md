@@ -50,11 +50,22 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `predict_matter_power_spectrum` | `Power.predict_matter_power_spectrum` (the `rsd=True` part; pass P(k) in) |
 | `realise_radiometer_noise` | `NoiseModel.realise_radiometer_noise` (from given unit normal draws; pixel solid angle dtheta_x dtheta_y) |
 | `hitmap_thermal_noise` | `meerklass.hitmap_thermal_noise` (from given unit normal draws) |
+| `angular_bandpass_filter` | `filters.angular_bandpass_filter` (real output for real input) |
+| `pca_filter` | `filters.pca_filter` (cleaned field only; no `fit_powerlaw`) |
+| `pca_masked_weighted` | `meerklass.pca_masked_weighted` (cleaned cube only) |
+| `pca_transfer_function` | `filters.pca_transfer_function` (takes an array of mocks instead of `mock_fn`) |
+| `leading_projector` | projector onto the leading eigenvectors, used by the PCA filters |
 
 Power spectrum shells are fixed, so there are no gradients with respect to
 the bin edges or the box geometry.
 
-Some NumPy code already accepts JAX values and needs no JAX version: the
+PCA gradients come from `leading_projector`, which differentiates the
+cleaned subspace rather than the individual eigenvectors. They are well
+defined as long as the last removed eigenvalue is separated from the first
+kept one; equal eigenvalues within the removed (or kept) set are fine.
+
+Some NumPy code already accepts JAX values and needs no JAX version:
+`filters.mean_spectrum_filter`, the
 `HITracer` formulas (`bias_HI`, `Omega_HI`, `signal_amplitude`) and
 `TracerModel.linear_bias` can be differentiated with respect to their
 parameters and the redshift. The exception is `signal_amplitude(formula="hall")`,

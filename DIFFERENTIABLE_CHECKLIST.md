@@ -192,8 +192,14 @@ steps below are done.
 | `generate_hi_mock` | `tracers.generate_hi_mock` (from a given white-noise field) | Step 2 |
 | `realise_radiometer_noise` | `NoiseModel.realise_radiometer_noise` (pixel solid angle dtheta_x dtheta_y, as in #23) | Step 4 |
 | `hitmap_thermal_noise` | `meerklass.hitmap_thermal_noise` | Step 4 |
+| `angular_bandpass_filter` | `filters.angular_bandpass_filter` | Step 5 |
+| `pca_filter` | `filters.pca_filter` (cleaned field only) | Step 5 |
+| `pca_masked_weighted` | `meerklass.pca_masked_weighted` (cleaned cube only) | Step 5 |
+| `pca_transfer_function` | `filters.pca_transfer_function` (array of mocks) | Step 5 |
+| `leading_projector` | (new) leading-eigenvector projector with a subspace gradient | Step 5 |
 
-Work with JAX as they are (tested, no JAX version needed): the
+Work with JAX as they are (tested, no JAX version needed):
+`filters.mean_spectrum_filter` (Step 5), the
 `HITracer` formulas `bias_HI`, `Omega_HI` and `signal_amplitude`
 (except the `hall` formula with respect to redshift, which calls pyCCL),
 and `TracerModel.linear_bias` and `signal_amplitude` (Step 2).
@@ -245,10 +251,21 @@ and gradient tests.
       Ndish and the sample time agree with NumPy finite differences to
       1e-7. Empty or masked voxels are zero and have zero gradient. One
       NumPy issue found; see Decisions.*
-- [ ] 5. **Filters**: `mean_spectrum_filter`, `angular_bandpass_filter`,
+- [x] 5. **Filters**: `mean_spectrum_filter`, `angular_bandpass_filter`,
       then `pca_filter`, `meerklass.pca_masked_weighted` and
-      `pca_transfer_function`. PCA gradients are unstable where retained
-      and discarded eigenvalues are close; a fixed projector avoids that.
+      `pca_transfer_function`. *Done. `mean_spectrum_filter` already works
+      with JAX (tested). JAX `angular_bandpass_filter`, `pca_filter`,
+      `pca_masked_weighted` (mask handled by weights, so it jit-compiles)
+      and `pca_transfer_function` match NumPy to 1e-11 (1e-8 for the
+      transfer function); gradients agree with NumPy finite differences
+      to 1e-6 (FD-limited). The PCA gradient goes through a new
+      `leading_projector` with a custom JVP: differentiating `eigh`
+      directly gives silently wrong gradients when kept eigenvalues are
+      (nearly) equal (error 0.15 for an exact pair, 2e-5 for a 1e-12
+      split), which is plausible when ~30 modes are removed. Not ported:
+      `pca_filter(fit_powerlaw=True)` (`curve_fit`; marked FIXME in NumPy)
+      and the `return_filter`/`return_modes` outputs (eigenvector signs are
+      arbitrary). Band edges and `nmodes` get no gradient.*
 - [ ] 6. **Diffuse foregrounds**: `ForegroundModel` (amplitude and
       spectral-index fields, `construct_cube`).
 - [ ] 7. **Mesh assignment and particle RSD**: `GalaxyTracer.generate_mesh`
