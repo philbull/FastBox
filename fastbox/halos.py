@@ -44,10 +44,14 @@ class HaloDistribution(object):
                                int(self.mass_bins)+1)
         Mh_centres = 0.5 * (Mh_edges[1:] + Mh_edges[:-1])
         
-        # Get mass function and bias at mass bin centres
-        self.dndlog10M = ccl.massfunction.massfunc(self.box.cosmo, Mh_centres, 
-                                              a, overdensity=200)
-        self.bias = ccl.halo_bias(cosmo, Mh_centres, a, overdensity=200)
+        # Get mass function (dn/dlog10M, in Mpc^-3) and bias at mass bin 
+        # centres: Tinker et al. (2010), with M200 relative to the mean matter 
+        # density, as pyCCL's former massfunc / halo_bias(overdensity=200)
+        mass_def = ccl.halos.MassDef200m
+        hmf = ccl.halos.MassFuncTinker10(mass_def=mass_def)
+        hbf = ccl.halos.HaloBiasTinker10(mass_def=mass_def)
+        self.dndlog10M = hmf(self.box.cosmo, Mh_centres, a)
+        self.bias = hbf(self.box.cosmo, Mh_centres, a)
     
     
     def halo_count_field(self, delta_x, nbar, bias, lognormal=False):

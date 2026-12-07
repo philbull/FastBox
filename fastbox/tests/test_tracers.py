@@ -116,3 +116,27 @@ def test_halo_catalogue_noncubic(make_box):
     L = np.array([box.Lx, box.Ly, box.Lz])
     assert np.all(cat >= 0.) and np.all(cat <= L)
     assert np.all(cat.max(0) > 0.95 * L)
+
+
+@pytest.mark.parametrize("z", [0.0, 1.0])
+def test_halo_construct_bins_tinker10(make_box, z):
+    """The halo bias follows Tinker et al. (2010), eq. 6 and Table 2, for
+    M200 relative to the mean matter density (M200c would differ by 2-13%
+    here); the mass function falls with mass."""
+    box = make_box(box_scale=500., nsamp=8)
+    hd = HaloDistribution(box, mass_range=(1e12, 1e15), mass_bins=6)
+    hd.construct_bins(z)
+
+    edges = np.logspace(12., 15., 7)
+    mass = 0.5 * (edges[1:] + edges[:-1])
+    delta_c = 1.686
+    nu = delta_c / ccl.sigmaM(box.cosmo, mass, 1. / (1. + z))
+    y = np.log10(200.)
+    A = 1. + 0.24 * y * np.exp(-(4. / y)**4)
+    a = 0.44 * y - 0.88
+    C = 0.019 + 0.107 * y + 0.19 * np.exp(-(4. / y)**4)
+    bias = 1. - A * nu**a / (nu**a + delta_c**a) + 0.183 * nu**1.5 + C * nu**2.4
+    np.testing.assert_allclose(hd.bias, bias, rtol=2e-3)
+
+    assert hd.dndlog10M.shape == (6,)
+    assert np.all(hd.dndlog10M > 0.) and np.all(np.diff(hd.dndlog10M) < 0.)
