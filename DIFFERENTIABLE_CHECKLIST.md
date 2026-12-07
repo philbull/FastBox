@@ -211,9 +211,14 @@ steps below are done.
 | `assign_to_mesh` | `GalaxyTracer._assign_ngp` / `_assign_cic` (the assignment in `generate_mesh`) | Step 7 |
 | `apply_rsd` | `GalaxyTracer.apply_rsd` | Step 7 |
 | `remap_rsd_density` | `CosmoBox.interpolated_rsd_density` (as fixed in #24) | Step 7 |
+| `expected_counts` | Poisson mean in `HaloDistribution.halo_count_field` / `GalaxyTracer.generate_catalogue` | Step 8 |
+| `poisson_log_likelihood` | (new) Poisson counts-in-cells likelihood | Step 8 |
+| `noise_im` | `forecast.noise_im` | `forecast.py` |
 | `leading_projector` | (new) leading-eigenvector projector with a subspace gradient | Step 5 |
 
 Work with JAX as they are (tested, no JAX version needed):
+`forecast.sigmaT`, `Tb`, `bias_HI`, `bias_gal` and `fisher_bandpowers`
+(`forecast.py`; `sigmaT` and `bias_gal` needed `np.sqrt` -> `**0.5`),
 `filters.mean_spectrum_filter` (Step 5), the
 `HITracer` formulas `bias_HI`, `Omega_HI` and `signal_amplitude`
 (except the `hall` formula with respect to redshift, which calls pyCCL),
@@ -310,13 +315,29 @@ and gradient tests.
       `apply_rsd` and `interpolated_rsd_density` now treat negative
       `sigma_nl` like its absolute value (the clamp decision). The Poisson
       catalogue in `generate_mesh` is step 8.*
-- [ ] 8. **Catalogues**: galaxies, halos and point sources. Poisson
+- [x] 8. **Catalogues**: galaxies, halos and point sources. Poisson
       sampling has no pathwise gradient and returns variable-length
       arrays, so for inference use the expected-count field or a Poisson
-      likelihood. Needs a design decision before porting.
-- [ ] `forecast.py`: reportedly works with JAX inputs already
+      likelihood. Needs a design decision before porting. *Decided
+      2026-12-07 (Geoff): don't port the sampling; add the expected
+      counts and a Poisson likelihood. Done: `expected_counts` (scalar,
+      along-z or 3D nbar and bias, optional log-normal, clipped at zero as
+      in NumPy) gives the same Poisson draws as `halo_count_field` and
+      `generate_catalogue` for the same seed; `poisson_log_likelihood`
+      matches `scipy.stats.poisson` to 1e-12, with exact gradients. The
+      catalogue generators go to "Kept in NumPy".*
+- [x] `forecast.py`: reportedly works with JAX inputs already
       (`fisher_bandpowers` differentiates with respect to `fsky`); add a
-      test rather than port.
+      test rather than port. *Done: `Tb`, `bias_HI` and
+      `fisher_bandpowers` worked; `sigmaT` and `bias_gal` did not
+      (`np.sqrt`, now `**0.5`); tested. `noise_im` did not (meshgrid, item
+      assignment) and is the function to differentiate for instrument
+      forecasts, so it has a JAX version: matches NumPy to 1e-12 for dish
+      and interferometer, with and without the kmax cutoff; gradients
+      with respect to Tsys, ttot, fsky and D / d_max agree with NumPy
+      finite differences to 1e-6. The pyCCL helpers (`lmax_for_redshift`,
+      `lmin_for_redshift`, `number_density_to_area_density`,
+      `tracer_spectro`) stay in NumPy.*
 
 ## Kept in NumPy (for Phil to check)
 
@@ -339,5 +360,15 @@ it ported.
       (`estimate_correlation_function`, `estimate_equilateral_bispectrum`):
       portable, but lower priority. Could be added after step 8.
 - [ ] Utilities in `analysis.py` and the MeerKLASS file loaders.
+- [ ] Catalogue generation (`GalaxyTracer.generate_catalogue` and the
+      catalogue step of `generate_mesh`, the Poisson draw in
+      `HaloDistribution.halo_count_field`, `realise_halo_catalogue`,
+      `PointSourceModel.construct_cube`): random draws with no gradient;
+      use `expected_counts` + `poisson_log_likelihood` (step 8). Note:
+      `HaloDistribution.construct_bins` is broken on `main` (uses
+      `ccl.massfunction`, removed from pyCCL, and an undefined `cosmo`).
+- [ ] `forecast.py` pyCCL helpers (`lmax_for_redshift`,
+      `lmin_for_redshift`, `number_density_to_area_density`,
+      `tracer_spectro`).
 - [ ] Cosmology (pyCCL): stays in NumPy; gradients with respect to
       cosmology would need jax-cosmo or an emulator (see Decisions).

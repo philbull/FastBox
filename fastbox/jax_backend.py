@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pyccl as ccl
 from jax.ops import segment_sum
+from jax.scipy.special import gammaln
 
 from .power import Power
 
@@ -620,6 +621,91 @@ def remap_rsd_density(delta_x, velocity_z, Lz, aH, white_noise=None, sigma_nl=0.
            + segment_sum((mass * fraction).ravel(), (sightline + (i0 + 1) % nz).ravel(),
                          num_segments=nx * ny * nz))
     return rho.reshape(delta.shape) - 1.0
+
+
+def _along_z(value):
+    """Broadcast a scalar, a 1D array along z, or a 3D array, as in
+    ``HaloDistribution.halo_count_field``."""
+    value = jnp.atleast_1d(jnp.asarray(value, dtype=float))
+    return value[None, None, :] if value.ndim == 1 else value
+
+
+def expected_counts(delta, nbar, voxel_volume, bias=1.0, lognormal=False):
+    """Expected number of objects per voxel, for Poisson-sampled catalogues.
+
+    N(x) = voxel_volume * nbar * (1 + delta_h), with delta_h = bias * delta
+    (or its log-normal transform, exp(delta_h) / mean - 1, if
+    ``lognormal``). This is the mean that ``HaloDistribution.halo_count_field``
+    and ``GalaxyTracer.generate_catalogue`` (bias 1, constant nbar) pass to
+    ``numpy.random.poisson``; negative values are set to zero, as there,
+    and get zero gradient. ``nbar`` (Mpc^-3) and ``bias`` may be scalars,
+    1D arrays along z or 3D arrays. Use with ``poisson_log_likelihood``:
+    the Poisson draw itself has no gradient.
+    """
+    delta_h = _along_z(bias) * jnp.asarray(delta)
+    if lognormal:
+        delta_h = jnp.exp(delta_h)
+        delta_h = delta_h / jnp.mean(delta_h) - 1.0
+    return jnp.maximum(voxel_volume * _along_z(nbar) * (1.0 + delta_h), 0.0)
+
+
+def poisson_log_likelihood(counts, expected):
+    """Poisson log-likelihood of integer ``counts`` per voxel given the
+    ``expected`` counts, summed over voxels, including the -log(n!) term.
+
+    Voxels with zero expected and zero observed counts contribute zero
+    (and zero gradient); a non-zero count where zero is expected gives
+    -inf.
+    """
+    counts = jnp.asarray(counts, dtype=float)
+    expected = jnp.asarray(expected)
+    positive = expected > 0.0
+    log_rate = jnp.log(jnp.where(positive, expected, 1.0))
+    per_voxel = jnp.where(positive, counts * log_rate - expected,
+                          jnp.where(counts > 0.0, -jnp.inf, 0.0))
+    return jnp.sum(per_voxel - gammaln(counts + 1.0))
+
+
+def noise_im(cosmo, expt, ells, zmin, zmax, kmax_cutoff=False):
+    """JAX version of ``forecast.noise_im``: the noise angular power
+    spectrum (mK^2) of a 21cm IM experiment, shape (len(ells), n_zbins).
+
+    Differentiable with respect to the instrument parameters in ``expt``
+    (e.g. Tsys, ttot, Ndish, fsky, D, d_max), ``ells`` and the bin edges;
+    ``expt['type']`` is static. The interferometer large-scale cut
+    (``d_min``) and the optional kmax cutoff are hard cuts, set to
+    ``forecast.INF_NOISE`` as in NumPy; the cutoff calls pyCCL, so with
+    ``kmax_cutoff=True`` ``zmax`` and ``expt['kmax0']`` must not be traced.
+    """
+    from . import forecast
+
+    ells = jnp.atleast_1d(jnp.asarray(ells, dtype=float))
+    zmin = jnp.atleast_1d(jnp.asarray(zmin, dtype=float))
+    zmax_traced = jnp.atleast_1d(jnp.asarray(zmax, dtype=float))
+    zc = 0.5 * (zmin + zmax_traced)
+    nu = forecast.NU21CM / (1.0 + zc)
+    lam = (forecast.C * 1e3) / (nu * 1e6)
+    dnu = forecast.NU21CM * (1.0 / (1.0 + zmin) - 1.0 / (1.0 + zmax_traced))
+    _ell, _lam = ells[None, :], lam[:, None]
+
+    if expt["type"] == "interferometer":
+        f_ell = jnp.exp(_ell * (_ell + 1.0) * (1.22 * _lam / expt["d_max"])**2
+                        / (8.0 * np.log(2.0)))
+        N_ij = f_ell * forecast.sigmaT(expt)**2 / dnu[:, None]
+        N_ij = jnp.where(_ell * _lam / (2.0 * np.pi) <= expt["d_min"],
+                         forecast.INF_NOISE, N_ij)
+    elif expt["type"] == "dish":
+        fwhm = 1.22 * _lam / expt["D"]
+        B_l = jnp.exp(-_ell * (_ell + 1) * fwhm**2 / (16.0 * np.log(2.0)))
+        N_ij = forecast.sigmaT(expt)**2 / dnu[:, None] / B_l**2
+    else:
+        raise NotImplementedError("Unrecognised instrument type '%s'." % expt["type"])
+    N_ij = N_ij.T
+
+    if kmax_cutoff:
+        lmax = forecast.lmax_for_redshift(cosmo, np.atleast_1d(zmax), kmax0=expt["kmax0"])
+        N_ij = jnp.where(ells[:, None] > lmax[None, :], forecast.INF_NOISE, N_ij)
+    return N_ij
 
 
 def lognormal(field):

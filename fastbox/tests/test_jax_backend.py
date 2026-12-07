@@ -1029,3 +1029,123 @@ def test_rsd_remap_matches_numpy_with_gradients(make_box, sigma_nl):
         lambda t: np.sum(weights * numpy_remap(delta + t * d_delta, velocity_z + t * d_velocity,
                                                sigma_nl + t)), 0.0, 1.0)
     np.testing.assert_allclose(tangent, fd, rtol=1e-6)
+
+
+@pytest.mark.parametrize("lognormal", [False, True])
+def test_expected_counts_reproduce_numpy_halo_counts(make_box, lognormal):
+    # NumPy only returns the Poisson draw, so compare draws from the same seed
+    from fastbox.halos import HaloDistribution
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(6, 7, 8))
+    np.random.seed(13)
+    delta = box.realise_density()
+    nbar = np.linspace(1e-3, 3e-3, 8)          # varies along z
+    bias = 1.8
+    voxel_volume = box.Lx * box.Ly * box.Lz / np.prod(box.k.shape)
+    halos = HaloDistribution(box, (1e12, 1e14), 5)
+    expected_draw = _seeded(lambda: halos.halo_count_field(delta, nbar, bias, lognormal), 14)
+    with jax.enable_x64(True):
+        mean = np.asarray(fbj.expected_counts(delta, nbar, voxel_volume, bias, lognormal))
+    assert np.all(mean >= 0.0)
+    if not lognormal:
+        assert np.any(1.0 + bias * delta < 0.0)  # the clip is exercised
+    np.testing.assert_array_equal(_seeded(lambda: np.random.poisson(mean), 14), expected_draw)
+
+
+def test_expected_counts_reproduce_numpy_galaxy_catalogue(make_box):
+    from fastbox.tracers import GalaxyTracer
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(6, 7, 8))
+    np.random.seed(15)
+    delta = box.realise_density()
+    tracer = GalaxyTracer(box, vol_density=2e-3)
+    voxel_volume = box.Lx * box.Ly * box.Lz / np.prod(box.k.shape)
+    catalogue = _seeded(lambda: tracer.generate_catalogue(delta), 16)
+    with jax.enable_x64(True):
+        mean = np.asarray(fbj.expected_counts(delta, 2e-3, voxel_volume))
+    counts = _seeded(lambda: np.random.poisson(mean), 16)
+    np.testing.assert_array_equal(tracer._assign_ngp(catalogue), counts)
+
+
+def test_poisson_likelihood_matches_scipy_with_gradients(make_box):
+    from scipy.stats import poisson
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(6, 7, 8))
+    np.random.seed(17)
+    delta = box.realise_density()
+    voxel_volume = box.Lx * box.Ly * box.Lz / np.prod(box.k.shape)
+    with jax.enable_x64(True):
+        truth = np.asarray(fbj.expected_counts(delta, 2e-3, voxel_volume, bias=1.5))
+    counts = np.random.default_rng(18).poisson(truth)
+    keep = truth > 0
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(fbj.poisson_log_likelihood(counts, truth),
+                                   np.sum(poisson.logpmf(counts[keep], truth[keep])), rtol=1e-12)
+        # Gradient with respect to the expected counts is n / lambda - 1
+        grad = jax.grad(lambda lam: fbj.poisson_log_likelihood(counts, lam))(truth)
+        np.testing.assert_allclose(np.asarray(grad)[keep], counts[keep] / truth[keep] - 1.0,
+                                   rtol=1e-12)
+        assert np.all(np.asarray(grad)[~keep] == 0.0)
+        assert fbj.poisson_log_likelihood(np.array([1.0]), np.array([0.0])) == -np.inf
+
+        def loss(b):
+            return fbj.poisson_log_likelihood(counts, fbj.expected_counts(delta, 2e-3, voxel_volume, b))
+
+        d_bias = jax.grad(loss)(1.5)
+        fd = (loss(1.5 + 1e-5) - loss(1.5 - 1e-5)) / 2e-5
+    np.testing.assert_allclose(d_bias, fd, rtol=1e-6)
+
+
+def test_forecast_formulas_work_with_jax_as_they_are():
+    from fastbox import forecast
+    rng = np.random.default_rng(60)
+    ells = np.arange(20., 400., 20.)
+    cl = rng.uniform(0.5, 2.0, size=(5, ells.size))
+    params = np.array([0.1, 30.0, 1.2])  # fsky, Tsys, z
+
+    def numpy_value(p):
+        expt = dict(forecast.inst_gbt, fsky=p[0], Tsys=p[1])
+        return (np.sum(forecast.fisher_bandpowers(ells, 20., p[0], *cl)) * forecast.sigmaT(expt)
+                + forecast.Tb(p[2]) * forecast.bias_HI(p[2]) * forecast.bias_gal(p[2]))
+
+    with jax.enable_x64(True):
+        value, derivative = jax.value_and_grad(numpy_value)(params)
+    np.testing.assert_allclose(value, numpy_value(params), rtol=1e-12)
+    for i in range(3):
+        shift = np.zeros(3)
+        shift[i] = 1e-6 * params[i]
+        fd = (numpy_value(params + shift) - numpy_value(params - shift)) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-7)
+
+
+@pytest.mark.parametrize("expt_name", ["inst_gbt", "inst_hirax"])
+@pytest.mark.parametrize("kmax_cutoff", [False, True])
+def test_noise_im_matches_numpy_with_gradients(make_box, expt_name, kmax_cutoff):
+    from fastbox import forecast
+    default_cosmo = make_box(nsamp=4).cosmo  # a ccl.Cosmology
+    base = getattr(forecast, expt_name)
+    ells = np.arange(10., 600., 7.)
+    zmin, zmax = np.array([0.6, 0.9]), np.array([0.7, 1.0])
+    keys = ["Tsys", "ttot", "fsky", "D" if base["type"] == "dish" else "d_max"]
+    params = np.array([base[k] for k in keys])
+
+    def expt_of(p):
+        return dict(base, **dict(zip(keys, p)))
+
+    expected = forecast.noise_im(default_cosmo, expt_of(params), ells, zmin, zmax, kmax_cutoff)
+    assert np.any(expected == forecast.INF_NOISE) == (kmax_cutoff or base["type"] == "interferometer")
+    finite = expected < forecast.INF_NOISE
+    weights = np.random.default_rng(61).uniform(size=expected.shape) * finite
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(
+            fbj.noise_im(default_cosmo, expt_of(params), ells, zmin, zmax, kmax_cutoff),
+            expected, rtol=1e-12)
+        derivative = jax.grad(lambda p: jnp.sum(weights * fbj.noise_im(
+            default_cosmo, expt_of(p), ells, zmin, zmax, kmax_cutoff)))(params)
+        with pytest.raises(NotImplementedError):
+            fbj.noise_im(default_cosmo, dict(base, type="phased_array"), ells, zmin, zmax)
+    for i in range(len(params)):
+        shift = np.zeros(len(params))
+        shift[i] = 1e-6 * params[i]
+        fd = (np.sum(weights * forecast.noise_im(default_cosmo, expt_of(params + shift), ells,
+                                                 zmin, zmax, kmax_cutoff))
+              - np.sum(weights * forecast.noise_im(default_cosmo, expt_of(params - shift), ells,
+                                                   zmin, zmax, kmax_cutoff))) / (2 * shift[i])
+        np.testing.assert_allclose(derivative[i], fd, rtol=1e-6)

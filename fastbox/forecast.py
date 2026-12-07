@@ -71,7 +71,7 @@ def sigmaT(expt):
         * expt["Tsys"] ** 2
         / (expt["ttot"] * 3600.0 * expt["Ndish"])
     )
-    return np.sqrt(sigmaT2)
+    return sigmaT2 ** 0.5  # (** works with JAX values, np.sqrt does not)
 
 
 def Tb(z):
@@ -119,7 +119,7 @@ def bias_gal(z):
         bias (float):
             Galaxy bias.
     """
-    return np.sqrt(1.0 + z)
+    return (1.0 + z) ** 0.5
 
 
 def lmax_for_redshift(cosmo, z, kmax0=0.2):

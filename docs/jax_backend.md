@@ -60,6 +60,9 @@ precision (enable it with `jax.config.update("jax_enable_x64", True)`):
 | `assign_to_mesh` | NGP/CIC assignment in `GalaxyTracer.generate_mesh` (for given positions) |
 | `apply_rsd` | `GalaxyTracer.apply_rsd` (for a given velocity field) |
 | `remap_rsd_density` | `CosmoBox.interpolated_rsd_density` (mass-conserving version) |
+| `expected_counts` | the Poisson mean in `HaloDistribution.halo_count_field` / `GalaxyTracer.generate_catalogue` |
+| `poisson_log_likelihood` | (new) Poisson counts-in-cells likelihood, to use with `expected_counts` |
+| `noise_im` | `forecast.noise_im` |
 | `leading_projector` | projector onto the leading eigenvectors, used by the PCA filters |
 
 Power spectrum shells are fixed, so there are no gradients with respect to
@@ -70,8 +73,13 @@ cleaned subspace rather than the individual eigenvectors. They are well
 defined as long as the last removed eigenvalue is separated from the first
 kept one; equal eigenvalues within the removed (or kept) set are fine.
 
+Catalogues are not ported: Poisson draws have no gradient and a variable
+length. For inference, compare observed counts per voxel with
+`expected_counts` through `poisson_log_likelihood`.
+
 Some NumPy code already accepts JAX values and needs no JAX version:
-`filters.mean_spectrum_filter`, the
+`filters.mean_spectrum_filter`, the `forecast.py` formulas `sigmaT`, `Tb`,
+`bias_HI`, `bias_gal` and `fisher_bandpowers`, the
 `HITracer` formulas (`bias_HI`, `Omega_HI`, `signal_amplitude`) and
 `TracerModel.linear_bias` can be differentiated with respect to their
 parameters and the redshift. The exception is `signal_amplitude(formula="hall")`,
