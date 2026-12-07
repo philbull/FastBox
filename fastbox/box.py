@@ -325,12 +325,15 @@ class CosmoBox(object):
     def realise_potential(self, delta_x=None, delta_k=None, redshift=None, 
                          inplace=True):
         """
-        Realise the potential in Fourier space.
+        Realise the Newtonian potential in Fourier space, from the Poisson 
+        equation in comoving coordinates:
         
-            Phi = 3/2 (Omega_m H_0^2) (D(a) / a) delta(k) / k^2
+            Phi(k) = -3/2 (Omega_m H_0^2) delta(k) / (a k^2)
         
-        The DFT prefactor has not been applied; to get the real-space potential, 
-        simply do ifftn(potential_k).
+        where delta is the density contrast at the chosen redshift (so no 
+        extra growth factor is applied) and Phi is in (km/s)^2. The k = 0 
+        mode is set to zero. The DFT prefactor has not been applied; to get 
+        the real-space potential, simply do ifftn(phi_k).
         
         Parameters:
             delta_x (array_like, optional):
@@ -347,9 +350,8 @@ class CosmoBox(object):
                 of `self.redshift` is used. Default: None.
             
             inplace (bool, optional):
-                If True, store the Fourier transform, `velocity_k`, of the 
-                resulting velocity field and its Fourier transform 
-                into the `self.velocity_k` variable. Default: True.
+                If True, store the Fourier-space potential in the 
+                `self.phi_k` variable. Default: True.
         
         Returns:
             phi_k (array_like):
@@ -370,14 +372,14 @@ class CosmoBox(object):
         if delta_k is None:
             delta_k = self.delta_k
             
-        # Calculate pre-factor
-        # Phi = 3/2 (Omega_m H_0^2) (D(a) / a) delta(k) / k^2
+        # Poisson equation: Phi(k) = -3/2 (Omega_m H_0^2) delta(k) / (a k^2)
         Omega_m = self.cosmo['Omega_c'] + self.cosmo['Omega_b']
-        fac = (3./2.) * Omega_m * (100.*self.cosmo['h'])**2. \
-            * ccl.growth_factor(self.cosmo, self.scale_factor)/self.scale_factor
+        fac = -(3./2.) * Omega_m * (100.*self.cosmo['h'])**2. / scale_factor
         
-        phi_k = delta_k / self.k**2.
-        phi_k[0,0,0] = 0. # Fix monopole
+        k2 = self.k**2.
+        nonzero = k2 > 0.
+        phi_k = np.zeros_like(delta_k, dtype=complex)
+        phi_k[nonzero] = fac * delta_k[nonzero] / k2[nonzero] # monopole stays 0
         
         # Store result in object if requested
         if inplace:

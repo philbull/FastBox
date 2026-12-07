@@ -176,3 +176,21 @@ def test_box_builtin_tests():
     assert np.isclose(s1, s2)
 
 
+
+
+@pytest.mark.parametrize("redshift", [None, 1.5])
+def test_potential_satisfies_poisson_equation(make_box, redshift):
+    """-k^2 Phi(k) = 3/2 Omega_m H0^2 delta(k) / a, with the monopole zero."""
+    box = make_box(box_scale=(300., 400., 500.), nsamp=(8, 9, 10))
+    field = np.random.default_rng(4).normal(size=box.k.shape)
+    phi_k = box.realise_potential(delta_x=field, redshift=redshift, inplace=False)
+    z = box.redshift if redshift is None else redshift
+    Omega_m = box.cosmo['Omega_c'] + box.cosmo['Omega_b']
+    expected = 1.5 * Omega_m * (100. * box.cosmo['h'])**2 * (1. + z) * np.fft.fftn(field)
+    nonzero = box.k > 0
+    np.testing.assert_allclose((-box.k**2 * phi_k)[nonzero], expected[nonzero], rtol=1e-12)
+    assert phi_k[0, 0, 0] == 0.
+    # Real-space potential is real, and stored on the box when inplace=True
+    assert np.max(np.abs(np.fft.ifftn(phi_k).imag)) < 1e-12 * np.max(np.abs(phi_k))
+    box.realise_potential(delta_x=field, redshift=redshift)
+    np.testing.assert_allclose(box.phi_k, phi_k)
